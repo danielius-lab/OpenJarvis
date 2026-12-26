@@ -6,7 +6,12 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # Restart from the new copy after pulling; bash must not read a changing file.
 if [[ "${1:-}" != "--pulled" ]]; then
-    git pull --no-rebase --no-edit origin main
+    if ! git pull --no-rebase --no-edit origin main; then
+        git merge --abort 2>/dev/null || true
+        echo "Could not combine main with the edits in this codespace." >&2
+        echo "Nothing was changed. Commit your edits or ask for help." >&2
+        exit 1
+    fi
     exec bash .devcontainer/update.sh --pulled
 fi
 
@@ -23,5 +28,6 @@ for _ in $(seq 1 20); do
     pgrep -f "jarvis serve --host 127.0.0.1 --port 8000" >/dev/null || break
     sleep 1
 done
+git rev-parse HEAD >"$OPENJARVIS_HOME/built-commit"
 bash .devcontainer/start.sh
-echo "Updated. Refresh the Jarvis page with Ctrl+Shift+R."
+echo "Updated. Refresh the Jarvis page."

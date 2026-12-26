@@ -25,4 +25,12 @@ if ! curl -fsS -o /dev/null http://127.0.0.1:8000/health 2>/dev/null; then
         >"$OPENJARVIS_HOME/server.log" 2>&1 </dev/null &
 fi
 wait_for http://127.0.0.1:8000/health Jarvis "$OPENJARVIS_HOME/server.log"
+
+# Merged changes install themselves; does nothing if already watching.
+setsid nohup bash .devcontainer/autoupdate.sh \
+    >>"$OPENJARVIS_HOME/update.log" 2>&1 </dev/null &
+
 echo "Jarvis is ready on port 8000 (see the Ports tab)."
+if [[ -n "${CODESPACE_NAME:-}" ]]; then
+    echo "https://$CODESPACE_NAME-8000.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
+fi

@@ -23,6 +23,9 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
+      // A cached copy kept showing the old page after updates. This removes the
+      // worker and its cache from browsers that already have one.
+      selfDestroying: true,
       registerType: 'autoUpdate',
       manifest: {
         name: 'OpenJarvis',
