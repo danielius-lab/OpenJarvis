@@ -296,7 +296,7 @@ export function SettingsPage() {
   const serverInfo = useAppStore((s) => s.serverInfo);
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [speechBackendAvailable, setSpeechBackendAvailable] = useState<boolean | null>(null);
-  const [ttsBackend, setTtsBackend] = useState<{ available: boolean; backend?: string; voice_id?: string } | null>(null);
+  const [ttsBackend, setTtsBackend] = useState<{ available: boolean; backend?: string; voice_id?: string; voices?: string[] } | null>(null);
   const [saved, setSaved] = useState(false);
 
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(() => !isAutoUpdateDisabled());
@@ -878,7 +878,8 @@ export function SettingsPage() {
                 </span>
               </div>
             </SettingRow>
-            {ttsBackend && !ttsBackend.available && settings.voiceOutputEnabled && browserVoiceSupported() && (
+            {settings.voiceOutputEnabled && ttsBackend
+              && (ttsBackend.available ? !!ttsBackend.voices?.length : browserVoiceSupported()) && (
               <JarvisVoiceControls onSaved={showSaved} />
             )}
             <SettingRow label="Backend status" description="Requires Whisper, Deepgram, or another speech backend">

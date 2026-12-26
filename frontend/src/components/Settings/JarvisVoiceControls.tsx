@@ -1,8 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Play, Square } from 'lucide-react';
-import { loadVoices, pickVoice } from '../../lib/browser-voice';
+import { browserVoiceSupported, loadVoices, pickVoice } from '../../lib/browser-voice';
 import { useAppStore } from '../../lib/store';
 import { useTtsStore } from '../../lib/tts';
+
+/** Kokoro ids read like bm_george: accent, gender, name. */
+function serverVoiceLabel(id: string): string {
+  if (id === 'jarvis') return 'Jarvis (custom British blend)';
+  const match = /^([ab])[fm]_(\w)(\w*)$/.exec(id);
+  if (!match) return id;
+  return `${match[2].toUpperCase()}${match[3]} (${match[1] === 'b' ? 'British' : 'American'})`;
+}
 
 const PREVIEW_ID = 'voice-preview';
 
@@ -34,17 +42,17 @@ function VoiceSlider({ label, low, high, min, max, value, onChange }: {
   );
 }
 
-/** Pick and shape the browser voice Jarvis speaks with. */
+/** Pick and shape the voice Jarvis speaks with, from the server or the browser. */
 export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const { speak, stop, ensureHealth, speakingId, error, errorId } = useTtsStore();
+  const { speak, stop, ensureHealth, serverVoices, speakingId, error, errorId } = useTtsStore();
   const [voices, setVoices] = useState<SpeechSynthesisVoice[] | null>(null);
 
   useEffect(() => {
     let mounted = true;
     void ensureHealth();
-    void loadVoices().then((list) => mounted && setVoices(list));
+    if (browserVoiceSupported()) void loadVoices().then((list) => mounted && setVoices(list));
     return () => {
       mounted = false;
     };
@@ -55,9 +63,10 @@ export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
     onSaved();
   };
   const previewing = speakingId === PREVIEW_ID;
+  const onServer = serverVoices.length > 0;
   const automatic = voices ? pickVoice(voices, '') : undefined;
 
-  if (voices?.length === 0) {
+  if (!onServer && voices?.length === 0) {
     return (
       <div className="text-xs py-3" style={{ color: 'var(--color-text-secondary)' }}>
         This browser has no voices installed. Try Chrome or Edge.
@@ -70,8 +79,8 @@ export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
       <div className="flex items-center gap-2">
         <select
           aria-label="Jarvis voice"
-          value={settings.voiceName}
-          onChange={(e) => save({ voiceName: e.target.value })}
+          value={onServer ? settings.serverVoice || serverVoices[0] : settings.voiceName}
+          onChange={(e) => save(onServer ? { serverVoice: e.target.value } : { voiceName: e.target.value })}
           className="flex-1 min-w-0 text-sm px-3 py-2 rounded-lg outline-none"
           style={{
             background: 'var(--color-bg-secondary)',
@@ -79,8 +88,11 @@ export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
             border: '1px solid var(--color-border)',
           }}
         >
-          <option value="">Automatic{automatic ? ` (${automatic.name})` : ''}</option>
-          {voices?.map((v) => (
+          {onServer && serverVoices.map((id) => (
+            <option key={id} value={id}>{serverVoiceLabel(id)}</option>
+          ))}
+          {!onServer && <option value="">Automatic{automatic ? ` (${automatic.name})` : ''}</option>}
+          {!onServer && voices?.map((v) => (
             <option key={v.voiceURI} value={v.name}>
               {v.name}{v.localService ? '' : ' (online)'}
             </option>
@@ -89,7 +101,7 @@ export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
         <button
           onClick={() => (previewing
             ? stop()
-            : void speak(PREVIEW_ID, 'Good day. I am Jarvis. All systems are online.'))}
+            : void speak(PREVIEW_ID, 'Welcome home, sir. All systems are online.'))}
           className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm cursor-pointer"
           style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
         >
@@ -97,10 +109,12 @@ export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
           {previewing ? 'Stop' : 'Test voice'}
         </button>
       </div>
-      <VoiceSlider
-        label="Depth" low="Deep" high="High" min={0.5} max={1.5}
-        value={settings.voicePitch} onChange={(voicePitch) => save({ voicePitch })}
-      />
+      {!onServer && (
+        <VoiceSlider
+          label="Depth" low="Deep" high="High" min={0.5} max={1.5}
+          value={settings.voicePitch} onChange={(voicePitch) => save({ voicePitch })}
+        />
+      )}
       <VoiceSlider
         label="Speed" low="Slow" high="Fast" min={0.6} max={1.6}
         value={settings.voiceRate} onChange={(voiceRate) => save({ voiceRate })}
@@ -109,7 +123,9 @@ export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
         <div role="alert" className="text-xs" style={{ color: 'var(--color-error)' }}>{error}</div>
       )}
       <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-        Voices marked (online) send the spoken text to your browser's maker. The others stay on this device.
+        {onServer
+          ? 'Spoken by your own Jarvis server. English voices only.'
+          : "Voices marked (online) send the spoken text to your browser's maker. The others stay on this device."}
       </div>
     </div>
   );

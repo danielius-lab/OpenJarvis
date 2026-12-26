@@ -13,7 +13,7 @@ $SUDO chown "$(id -u):$(id -g)" "$OPENJARVIS_HOME" "$OLLAMA_MODELS"
 echo "==> Installing OpenJarvis"
 command -v uv >/dev/null || pip install --user uv
 export PATH="$HOME/.local/bin:$PATH"
-uv sync --extra server
+uv sync --extra server --extra voice-onnx
 uv run --no-sync --with "maturin>=1.12.6,<2" maturin develop --release \
     -m rust/crates/openjarvis-python/Cargo.toml
 
@@ -24,6 +24,8 @@ echo "==> Building the web page"
     npx --yes "$npm_spec" ci --ignore-scripts
     npx --yes "$npm_spec" run build
 )
+
+bash .devcontainer/voice.sh
 
 echo "==> Installing Ollama and $MODEL"
 if ! command -v ollama >/dev/null; then

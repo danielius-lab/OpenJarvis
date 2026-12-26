@@ -1200,12 +1200,16 @@ async def tts_health(request: Request):
         return {"available": False, "reason": "No text-to-speech backend available"}
 
     voice_id, speed = _tts_voice_and_speed(request, backend)
-    return {
+    health = {
         "available": True,
         "backend": getattr(backend, "backend_id", ""),
         "voice_id": voice_id,
         "speed": speed,
     }
+    # Cloud backends fetch their voice list over the network; a probe must not.
+    if health["backend"] == "kokoro_onnx":
+        health["voices"] = backend.available_voices()
+    return health
 
 
 # ---- Feedback routes ----
