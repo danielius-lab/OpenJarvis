@@ -40,4 +40,5 @@ if [[ ! -f "$OPENJARVIS_HOME/config.toml" ]]; then
     .venv/bin/jarvis _bootstrap --write-config --engine ollama --model "$MODEL"
     .venv/bin/jarvis config set analytics.enabled false
 fi
+git rev-parse HEAD >"$OPENJARVIS_HOME/built-commit"
 echo "==> Setup finished"
