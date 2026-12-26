@@ -95,3 +95,16 @@ async def test_sampling_kwargs_reach_the_request(method: str) -> None:
             pass
 
     assert sent[0]["options"]["top_p"] == 0.8
+
+
+def test_num_thread_comes_from_environment(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setenv("JARVIS_NUM_THREADS", "3")
+    opts = _ollama_request_options(temperature=0.7, max_tokens=64, kwargs={})
+    assert opts["num_thread"] == 3
+
+
+def test_invalid_num_thread_is_left_out(monkeypatch) -> None:  # noqa: ANN001
+    for value in ("", "0", "many"):
+        monkeypatch.setenv("JARVIS_NUM_THREADS", value)
+        opts = _ollama_request_options(temperature=0.7, max_tokens=64, kwargs={})
+        assert "num_thread" not in opts

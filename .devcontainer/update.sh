@@ -29,5 +29,8 @@ for _ in $(seq 1 20); do
     sleep 1
 done
 git rev-parse HEAD >"$OPENJARVIS_HOME/built-commit"
+# A model server from before the update may still unload its model when idle.
+pkill -x ollama || true
+sleep 2
 bash .devcontainer/start.sh
 echo "Updated. Refresh the Jarvis page."

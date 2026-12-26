@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Start Ollama and the Jarvis web page. Safe to run again at any time.
 set -euo pipefail
+
+# Leave one core free: a model using all of them nearly stops whenever anything
+# else in the codespace is busy.
+cores=$(nproc)
+export JARVIS_NUM_THREADS=$((cores > 1 ? cores - 1 : 1))
 cd "$(dirname "$0")/.."
 
 wait_for() {
@@ -31,7 +36,7 @@ wait_for http://127.0.0.1:8000/health Jarvis "$OPENJARVIS_HOME/server.log"
 # a minute, and the first real question should not have to wait for that.
 setsid nohup curl -s -o /dev/null http://127.0.0.1:8000/v1/chat/completions \
     -H 'Content-Type: application/json' \
-    -d '{"model":"qwen3.5:2b","stream":true,"messages":[{"role":"user","content":"Hello"}]}' \
+    -d '{"model":"qwen3.5:2b","stream":true,"use_tools":false,"messages":[{"role":"user","content":"Hello"}]}' \
     >/dev/null 2>&1 </dev/null &
 
 # Merged changes install themselves; does nothing if already watching.

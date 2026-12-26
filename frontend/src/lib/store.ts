@@ -215,6 +215,9 @@ interface AppState {
 
   // Deep Research toggle
   deepResearch: boolean;
+  /** Let Jarvis search the web and run tools; slower on a CPU. */
+  useTools: boolean;
+  setUseTools: (on: boolean) => void;
   setDeepResearch: (on: boolean) => void;
 
   // Actions: models & server
@@ -487,6 +490,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     // ── Deep Research ─────────────────────────────────────────────
     deepResearch: false,
+    useTools: false,
+    setUseTools: (on: boolean) => set({ useTools: on }),
     setDeepResearch: (on: boolean) => set({ deepResearch: on }),
 
     // ── Models & server ────────────────────────────────────────────

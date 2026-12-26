@@ -28,6 +28,9 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int = 1024
     stream: bool = False
     tools: Optional[List[Dict[str, Any]]] = None
+    # False skips the server's own agent and its tools: the model answers
+    # directly, which is much faster on a CPU.
+    use_tools: bool = True
 
 
 # ---------------------------------------------------------------------------
