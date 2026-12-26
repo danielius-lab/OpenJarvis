@@ -69,23 +69,23 @@
   }
 
   .dark {
-    --color-bg: #0a0a0b;
-    --color-bg-secondary: #121214;
-    --color-bg-tertiary: #18181b;
-    --color-surface: #121214;
-    --color-sidebar: rgba(12, 12, 14, 0.72);
-    --color-border: rgba(255, 255, 255, 0.09);
-    --color-border-subtle: rgba(255, 255, 255, 0.05);
+    --color-bg: #161c26;
+    --color-bg-secondary: #1e2632;
+    --color-bg-tertiary: #2a3442;
+    --color-surface: #1e2632;
+    --color-sidebar: rgba(27, 34, 45, 0.8);
+    --color-border: rgba(255, 255, 255, 0.14);
+    --color-border-subtle: rgba(255, 255, 255, 0.08);
 
-    --color-text: #ededef;
-    --color-text-secondary: #8d8d93;
-    --color-text-tertiary: #5c5c63;
+    --color-text: #f5f7fa;
+    --color-text-secondary: #b3bcc9;
+    --color-text-tertiary: #8c97a7;
     --color-text-inverse: #0a0a0b;
 
-    --color-accent: #22d3ee;
-    --color-accent-hover: #67e8f9;
-    --color-accent-subtle: rgba(34, 211, 238, 0.1);
-    --color-accent-glow: rgba(34, 211, 238, 0.3);
+    --color-accent: #3ddcf5;
+    --color-accent-hover: #7deafb;
+    --color-accent-subtle: rgba(61, 220, 245, 0.15);
+    --color-accent-glow: rgba(61, 220, 245, 0.38);
 
     --color-accent-amber: #f5a524;
     --color-accent-amber-hover: #fbbf24;
@@ -99,14 +99,14 @@
     --color-warning: #f5a524;
     --color-error: #ff6b6b;
 
-    --color-code-bg: #0c121a;
-    --color-input-bg: #0c121a;
-    --color-input-border: rgba(79, 209, 255, 0.12);
+    --color-code-bg: #1a222e;
+    --color-input-bg: #1f2835;
+    --color-input-border: rgba(79, 209, 255, 0.26);
 
-    --color-user-bubble: rgba(79, 209, 255, 0.14);
+    --color-user-bubble: rgba(79, 209, 255, 0.2);
     --color-user-bubble-text: #e6f1ff;
     --color-on-accent: #070b11;
-    --color-disabled-bg: #121a24;
+    --color-disabled-bg: #263140;
 
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
     --shadow-md: 0 4px 14px -2px rgb(0 0 0 / 0.5), 0 0 0 1px rgba(79, 209, 255, 0.04);
@@ -117,23 +117,23 @@
 
   @media (prefers-color-scheme: dark) {
     :root:not(.light) {
-      --color-bg: #0a0a0b;
-      --color-bg-secondary: #121214;
-      --color-bg-tertiary: #18181b;
-      --color-surface: #121214;
-      --color-sidebar: rgba(12, 12, 14, 0.72);
-      --color-border: rgba(255, 255, 255, 0.09);
-      --color-border-subtle: rgba(255, 255, 255, 0.05);
+      --color-bg: #161c26;
+      --color-bg-secondary: #1e2632;
+      --color-bg-tertiary: #2a3442;
+      --color-surface: #1e2632;
+      --color-sidebar: rgba(27, 34, 45, 0.8);
+      --color-border: rgba(255, 255, 255, 0.14);
+      --color-border-subtle: rgba(255, 255, 255, 0.08);
 
-      --color-text: #ededef;
-      --color-text-secondary: #8d8d93;
-      --color-text-tertiary: #5c5c63;
+      --color-text: #f5f7fa;
+      --color-text-secondary: #b3bcc9;
+      --color-text-tertiary: #8c97a7;
       --color-text-inverse: #0a0a0b;
 
-      --color-accent: #22d3ee;
-      --color-accent-hover: #67e8f9;
-      --color-accent-subtle: rgba(34, 211, 238, 0.1);
-      --color-accent-glow: rgba(34, 211, 238, 0.3);
+      --color-accent: #3ddcf5;
+      --color-accent-hover: #7deafb;
+      --color-accent-subtle: rgba(61, 220, 245, 0.15);
+      --color-accent-glow: rgba(61, 220, 245, 0.38);
 
       --color-accent-amber: #f5a524;
       --color-accent-amber-hover: #fbbf24;
@@ -147,14 +147,14 @@
       --color-warning: #f5a524;
       --color-error: #ff6b6b;
 
-      --color-code-bg: #0c121a;
-      --color-input-bg: #0c121a;
-      --color-input-border: rgba(79, 209, 255, 0.12);
+      --color-code-bg: #1a222e;
+      --color-input-bg: #1f2835;
+      --color-input-border: rgba(79, 209, 255, 0.26);
 
-      --color-user-bubble: rgba(79, 209, 255, 0.14);
+      --color-user-bubble: rgba(79, 209, 255, 0.2);
       --color-user-bubble-text: #e6f1ff;
       --color-on-accent: #070b11;
-      --color-disabled-bg: #121a24;
+      --color-disabled-bg: #263140;
 
       --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
       --shadow-md: 0 4px 14px -2px rgb(0 0 0 / 0.5), 0 0 0 1px rgba(79, 209, 255, 0.04);
@@ -475,8 +475,8 @@
     pointer-events: none;
     z-index: 0;
     background-image:
-      radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--color-accent) 10%, transparent), transparent 42%),
-      radial-gradient(circle at 85% 110%, color-mix(in srgb, var(--color-accent-purple) 8%, transparent), transparent 46%),
+      radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--color-accent) 16%, transparent), transparent 48%),
+      radial-gradient(circle at 85% 110%, color-mix(in srgb, var(--color-accent-purple) 13%, transparent), transparent 50%),
       linear-gradient(to bottom, transparent, transparent);
   }
 
