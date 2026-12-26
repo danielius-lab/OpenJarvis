@@ -30,6 +30,7 @@ from openjarvis.server.models import (
     StreamChoice,
     UsageInfo,
 )
+from openjarvis.server.sse_keepalive import with_keepalive
 
 router = APIRouter()
 
@@ -165,6 +166,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     use_server_agent = (
         agent is not None
         and not request_body.tools
+        and request_body.use_tools
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
 
@@ -881,7 +883,7 @@ async def _handle_agent_stream(
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
-        generate(),
+        with_keepalive(generate()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
     )
@@ -1011,7 +1013,7 @@ async def _handle_stream_tools(
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
-        generate(),
+        with_keepalive(generate()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
     )
@@ -1205,7 +1207,7 @@ async def _handle_stream(
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
-        generate(),
+        with_keepalive(generate()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
     )

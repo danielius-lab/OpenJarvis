@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -84,6 +84,19 @@ def _default_num_ctx() -> int:
         return 16384
 
 
+def _default_num_thread() -> Optional[int]:
+    """CPU threads for the model, from ``JARVIS_NUM_THREADS``; unset by default.
+
+    When the model uses every core, any other busy program stalls all of its
+    threads. Leaving one core free keeps replies steady on a shared machine.
+    """
+    try:
+        threads = int(os.environ.get("JARVIS_NUM_THREADS", ""))
+    except ValueError:
+        return None
+    return threads if threads > 0 else None
+
+
 # Sampler kwargs callers may pass, mapped to Ollama's ``options`` names.
 _SAMPLING_OPTION_NAMES = {
     "top_p": "top_p",
@@ -113,6 +126,9 @@ def _ollama_request_options(
         options["num_ctx"] = _default_num_ctx()
     if kwargs.get("num_gpu") is not None:
         options["num_gpu"] = int(kwargs["num_gpu"])
+    num_thread = _default_num_thread()
+    if num_thread is not None:
+        options["num_thread"] = num_thread
     # Unset params stay out of the request so the model's own defaults apply.
     for kwarg, option in _SAMPLING_OPTION_NAMES.items():
         if kwargs.get(kwarg) is not None:

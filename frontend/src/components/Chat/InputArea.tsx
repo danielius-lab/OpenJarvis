@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Send, Square, Paperclip, Search } from 'lucide-react';
+import { Send, Square, Search, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
@@ -104,6 +104,8 @@ export function InputArea() {
   const modelLoading = useAppStore((s) => s.modelLoading);
   const deepResearch = useAppStore((s) => s.deepResearch);
   const setDeepResearch = useAppStore((s) => s.setDeepResearch);
+  const useTools = useAppStore((s) => s.useTools);
+  const setUseTools = useAppStore((s) => s.setUseTools);
   const corpusSync = useResearchCorpusSync(deepResearch);
   const isCurrentChatStreaming = streamState.isStreaming && streamState.conversationId === activeId;
 
@@ -366,7 +368,7 @@ export function InputArea() {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens },
+        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
@@ -530,6 +532,7 @@ export function InputArea() {
     setStreamState,
     resetStream,
     deepResearch,
+    useTools,
     temperature,
     maxTokens,
   ]);
@@ -605,6 +608,24 @@ export function InputArea() {
           >
             <Search size={12} />
             Deep Research
+          </button>
+          <button
+            type="button"
+            onClick={() => setUseTools(!useTools)}
+            disabled={streamState.isStreaming || deepResearch}
+            aria-pressed={useTools}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-50"
+            style={{
+              background: useTools ? 'var(--color-accent-subtle)' : 'transparent',
+              border: `1px solid ${useTools ? 'var(--color-accent)' : 'var(--color-border)'}`,
+              color: useTools ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
+            }}
+            title={useTools
+              ? 'Web & tools: on. Jarvis can search the web, but answers slowly'
+              : 'Web & tools: off. Jarvis answers faster from what he knows'}
+          >
+            <Wrench size={12} />
+            Web &amp; tools
           </button>
         </div>
         {deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 && (

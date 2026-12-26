@@ -8,6 +8,8 @@ export interface ChatRequest {
   stream: true;
   temperature?: number;
   max_tokens?: number;
+  /** False: answer directly, without web search and other server tools. */
+  use_tools?: boolean;
 }
 
 export async function* streamChat(
