@@ -215,6 +215,42 @@ describe('shared voice output', () => {
   });
 });
 
+describe('browser voice fallback', () => {
+  class FakeUtterance {
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    pitch = 1;
+    constructor(public text: string) {}
+  }
+
+  it('speaks through the browser when the server has no voice', async () => {
+    const spoken: FakeUtterance[] = [];
+    const cancel = vi.fn();
+    const speechSynthesis = {
+      getVoices: () => [{ name: 'George', lang: 'en-GB', localService: true }],
+      speak: (u: FakeUtterance) => spoken.push(u),
+      cancel,
+    };
+    vi.stubGlobal('window', { speechSynthesis, SpeechSynthesisUtterance: FakeUtterance });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    health.mockResolvedValue({ available: false });
+
+    await useTtsStore.getState().ensureHealth();
+    expect(useTtsStore.getState().available).toBe(true);
+    await useTtsStore.getState().speak('m1', 'Hello');
+
+    expect(synth).not.toHaveBeenCalled();
+    expect(spoken[0]).toMatchObject({ text: 'Hello', pitch: 0.8 });
+    spoken[0].onstart?.();
+    expect(useTtsStore.getState().state).toBe('speaking');
+
+    useTtsStore.getState().stop();
+    expect(cancel).toHaveBeenCalled();
+    spoken[0].onend?.();
+    expect(useTtsStore.getState().state).toBe('idle');
+  });
+});
+
 describe('autoplay gating', () => {
   it('stays silent when a finished conversation is merely restored', () => {
     expect(

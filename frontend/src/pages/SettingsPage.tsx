@@ -1,3 +1,5 @@
+import { JarvisVoiceControls } from '../components/Settings/JarvisVoiceControls';
+import { browserVoiceSupported } from '../lib/browser-voice';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Palette,
@@ -866,16 +868,19 @@ export function SettingsPage() {
                 <span
                   className="w-2 h-2 rounded-full"
                   style={{
-                    background: ttsBackend?.available ? 'var(--color-success)' : 'var(--color-text-tertiary)',
+                    background: ttsBackend?.available || (ttsBackend && browserVoiceSupported()) ? 'var(--color-success)' : 'var(--color-text-tertiary)',
                   }}
                 />
                 <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                   {ttsBackend === null ? 'Checking...'
                     : ttsBackend.available ? `${ttsBackend.backend}${ttsBackend.voice_id ? ` / ${ttsBackend.voice_id}` : ''}`
-                    : 'Not configured'}
+                    : browserVoiceSupported() ? 'Browser voice' : 'Not configured'}
                 </span>
               </div>
             </SettingRow>
+            {ttsBackend && !ttsBackend.available && settings.voiceOutputEnabled && browserVoiceSupported() && (
+              <JarvisVoiceControls onSaved={showSaved} />
+            )}
             <SettingRow label="Backend status" description="Requires Whisper, Deepgram, or another speech backend">
               <div className="flex items-center gap-2">
                 <span

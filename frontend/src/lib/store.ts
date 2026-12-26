@@ -1,3 +1,4 @@
+import { DEFAULT_VOICE_PREFS } from './browser-voice';
 import { create } from 'zustand';
 import type {
   Conversation,
@@ -108,6 +109,10 @@ interface Settings {
   speechEnabled: boolean;
   voiceOutputEnabled: boolean;
   voiceAutoplay: boolean;
+  // Browser voice, used when the server has no text-to-speech backend.
+  voiceName: string;
+  voicePitch: number;
+  voiceRate: number;
   // IANA time zone for dates in answers; '' = this device's zone.
   timeZone: string;
 }
@@ -123,8 +128,9 @@ function loadSettings(): Settings {
     temperature: 0.7,
     maxTokens: 4096,
     speechEnabled: false,
-    voiceOutputEnabled: false,
-    voiceAutoplay: false,
+    voiceOutputEnabled: true,
+    voiceAutoplay: true,
+    ...DEFAULT_VOICE_PREFS,
     timeZone: '',
   };
   try {

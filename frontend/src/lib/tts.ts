@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 import { synthesizeSpeech, fetchTtsHealth } from './api';
 import { toSpeakableText } from './message-text';
+import {
+  browserVoiceSupported,
+  cancelBrowserVoice,
+  DEFAULT_VOICE_PREFS,
+  loadVoices,
+  playBrowserVoice,
+  type VoicePrefs,
+} from './browser-voice';
 
 export type TtsState = 'idle' | 'loading' | 'speaking';
 
@@ -20,6 +28,8 @@ interface TtsStore {
   errorId: string | null;
   /** null until the health probe has answered. */
   available: boolean | null;
+  /** The server has no voice, so the browser's own voices are used. */
+  usesBrowserVoice: boolean;
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
   speak: (id: string, text: string) => Promise<void>;
@@ -35,6 +45,16 @@ let objectUrl: string | null = null;
 let controller: AbortController | null = null;
 let token = 0;
 let healthProbe: Promise<void> | null = null;
+
+/** Read the saved voice; importing the app store here would be circular. */
+function savedVoicePrefs(): VoicePrefs {
+  try {
+    const saved = JSON.parse(localStorage.getItem('openjarvis-settings') || '{}');
+    return { ...DEFAULT_VOICE_PREFS, ...saved };
+  } catch {
+    return DEFAULT_VOICE_PREFS;
+  }
+}
 
 /** Only a stream ending in the active conversation may trigger autoplay. */
 export function shouldAutoplayFinishedReply(
@@ -53,6 +73,7 @@ export function shouldAutoplayFinishedReply(
 }
 
 function teardown(): void {
+  cancelBrowserVoice();
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
     // on an empty source and dispatches an `error` event. With the handler
@@ -80,17 +101,20 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
   error: null,
   errorId: null,
   available: null,
+  usesBrowserVoice: false,
   autoSpokenId: null,
 
   ensureHealth: () => {
     if (healthProbe) return healthProbe;
     healthProbe = fetchTtsHealth()
       .then((health) => {
-        set({ available: health.available });
+        const fallback = !health.available && browserVoiceSupported();
+        set({ available: health.available || fallback, usesBrowserVoice: fallback });
         if (!health.available) healthProbe = null;
       })
       .catch(() => {
-        set({ available: false });
+        const fallback = browserVoiceSupported();
+        set({ available: fallback, usesBrowserVoice: fallback });
         healthProbe = null;
       });
     return healthProbe;
@@ -108,6 +132,18 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     const mine = token;
     teardown();
     set({ state: 'loading', speakingId: id, error: null, errorId: null });
+
+    if (get().usesBrowserVoice) {
+      const voices = await loadVoices();
+      if (mine !== token) return;
+      playBrowserVoice(trimmed, voices, savedVoicePrefs(), {
+        start: () => set({ state: 'speaking' }),
+        end: () => set({ state: 'idle', speakingId: null }),
+        error: (message) =>
+          set({ state: 'idle', speakingId: null, error: message, errorId: id }),
+      });
+      return;
+    }
 
     const ac = new AbortController();
     controller = ac;
@@ -165,6 +201,7 @@ export function __resetTtsForTests(): void {
     error: null,
     errorId: null,
     available: null,
+    usesBrowserVoice: false,
     autoSpokenId: null,
   });
 }
