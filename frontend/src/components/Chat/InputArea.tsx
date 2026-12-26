@@ -13,6 +13,8 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
+import { useTalkStore } from '../../lib/talk';
+import { useTtsStore } from '../../lib/tts';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -91,6 +93,7 @@ export function InputArea() {
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const maxTokens = useAppStore((s) => s.settings.maxTokens);
   const temperature = useAppStore((s) => s.settings.temperature);
   const createConversation = useAppStore((s) => s.createConversation);
@@ -110,6 +113,7 @@ export function InputArea() {
     available: speechAvailable,
     startRecording,
     stopRecording,
+    cancelRecording,
   } = useSpeech();
 
   // Abort in-flight stream when the user switches models mid-generation.
@@ -128,10 +132,9 @@ export function InputArea() {
     prevModelRef.current = selectedModel;
   }, [selectedModel, streamState.isStreaming, resetStream]);
 
-  const micDisabled = !speechEnabled || !speechAvailable || streamState.isStreaming;
-  const micReason: 'not-enabled' | 'no-backend' | 'streaming' | undefined =
-    !speechEnabled ? 'not-enabled'
-    : !speechAvailable ? 'no-backend'
+  const micDisabled = !speechAvailable || streamState.isStreaming;
+  const micReason: 'no-backend' | 'streaming' | undefined =
+    !speechAvailable ? 'no-backend'
     : streamState.isStreaming ? 'streaming'
     : undefined;
 
@@ -140,21 +143,6 @@ export function InputArea() {
       toast.error(speechError, { duration: 8000 });
     }
   }, [speechError]);
-
-  const handleMicClick = useCallback(async () => {
-    if (speechState === 'recording') {
-      try {
-        const text = await stopRecording();
-        if (text) {
-          setInput((prev) => (prev ? prev + ' ' + text : text));
-        }
-      } catch {
-        // Error is captured in useSpeech
-      }
-    } else {
-      await startRecording();
-    }
-  }, [speechState, startRecording, stopRecording]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -172,8 +160,8 @@ export function InputArea() {
     resetStream();
   }, [resetStream]);
 
-  const sendMessage = useCallback(async () => {
-    const content = input.trim();
+  const sendMessage = useCallback(async (spoken = '') => {
+    const content = `${input} ${spoken}`.trim();
     if (!content || streamState.isStreaming) return;
     if (!selectedModel) {
       toast.error('Pick a model first (⌘K)');
@@ -546,6 +534,51 @@ export function InputArea() {
     maxTokens,
   ]);
 
+  // The recording ends long after it starts, so it must send with the latest
+  // draft and settings rather than those from when the microphone was tapped.
+  const sendRef = useRef(sendMessage);
+  useEffect(() => {
+    sendRef.current = sendMessage;
+  }, [sendMessage]);
+
+  const finishTalking = useCallback(async () => {
+    try {
+      const text = (await stopRecording()).trim();
+      if (text) void sendRef.current(text);
+      else toast("I didn't catch that. Please try again.");
+    } catch {
+      // Error is captured in useSpeech
+    }
+  }, [stopRecording]);
+
+  /** Tap to talk; a pause sends the message, and so does a second tap. */
+  const handleMicClick = useCallback(async () => {
+    if (speechState === 'recording') {
+      await finishTalking();
+      return;
+    }
+    if (speechState !== 'idle') return;
+    if (!speechEnabled) updateSettings({ speechEnabled: true });
+    // Otherwise Jarvis would hear, and answer, his own voice.
+    useTtsStore.getState().stop();
+    await startRecording((verdict) => {
+      if (verdict === 'done') {
+        void finishTalking();
+      } else {
+        cancelRecording();
+        toast("I didn't hear anything. Tap again to talk.");
+      }
+    });
+  }, [speechState, speechEnabled, updateSettings, startRecording, finishTalking, cancelRecording]);
+
+  useEffect(() => {
+    useTalkStore.setState({
+      state: speechState,
+      toggle: micDisabled ? null : () => void handleMicClick(),
+    });
+  }, [speechState, micDisabled, handleMicClick]);
+  useEffect(() => () => useTalkStore.setState({ state: 'idle', toggle: null }), []);
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -624,7 +657,7 @@ export function InputArea() {
               reason={micReason}
             />
             <button
-              onClick={sendMessage}
+              onClick={() => void sendMessage()}
               disabled={streamState.isStreaming || !input.trim() || modelLoading || !selectedModel}
               title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"

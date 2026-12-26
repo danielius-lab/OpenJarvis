@@ -15,7 +15,8 @@ wait_for() {
 }
 
 if ! curl -fsS -o /dev/null http://127.0.0.1:11434/api/version 2>/dev/null; then
-    setsid nohup ollama serve >"$OPENJARVIS_HOME/ollama.log" 2>&1 </dev/null &
+    # Never unload the model: loading it again can take a minute.
+    OLLAMA_KEEP_ALIVE=-1 setsid nohup ollama serve >"$OPENJARVIS_HOME/ollama.log" 2>&1 </dev/null &
 fi
 wait_for http://127.0.0.1:11434/api/version Ollama "$OPENJARVIS_HOME/ollama.log"
 [[ "${1:-}" == "--ollama-only" ]] && exit 0
@@ -25,6 +26,13 @@ if ! curl -fsS -o /dev/null http://127.0.0.1:8000/health 2>/dev/null; then
         >"$OPENJARVIS_HOME/server.log" 2>&1 </dev/null &
 fi
 wait_for http://127.0.0.1:8000/health Jarvis "$OPENJARVIS_HOME/server.log"
+
+# Say hello to him now. Loading the model and reading his instructions can take
+# a minute, and the first real question should not have to wait for that.
+setsid nohup curl -s -o /dev/null http://127.0.0.1:8000/v1/chat/completions \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"qwen3.5:2b","stream":true,"messages":[{"role":"user","content":"Hello"}]}' \
+    >/dev/null 2>&1 </dev/null &
 
 # Merged changes install themselves; does nothing if already watching.
 setsid nohup bash .devcontainer/autoupdate.sh \

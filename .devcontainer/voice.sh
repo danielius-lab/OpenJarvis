@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Fetch the voice model (about 350 MB). Skips files that are already complete.
+# Fetch the models for speaking (about 350 MB) and listening (about 150 MB).
+# Skips files that are already complete.
 set -euo pipefail
+PYTHON="$(cd "$(dirname "$0")/.." && pwd)/.venv/bin/python"
 
 DIR="$OPENJARVIS_HOME/voices/kokoro-onnx"
 URL="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
@@ -18,3 +20,20 @@ fetch() {
 echo "==> Fetching Jarvis's voice"
 fetch kokoro-v1.0.onnx 7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5
 fetch voices-v1.0.bin bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
+
+# Kept in our own folder and named in the config: by default Jarvis downloads it
+# while starting, and could then not start at all when that download fails.
+WHISPER="$OPENJARVIS_HOME/voices/whisper-base"
+if [[ ! -d "$WHISPER" ]]; then
+    echo "==> Fetching the model that understands speech"
+    if timeout 600 "$PYTHON" -c '
+import sys
+from faster_whisper import download_model
+download_model("base", output_dir=sys.argv[1])
+' "$WHISPER.part"; then
+        mv "$WHISPER.part" "$WHISPER"
+    else
+        echo "Could not fetch it; the microphone stays off until the next update." >&2
+    fi
+fi
+"$(dirname "$PYTHON")/jarvis" config set speech.model "$WHISPER"
