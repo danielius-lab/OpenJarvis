@@ -109,8 +109,9 @@ interface Settings {
   speechEnabled: boolean;
   voiceOutputEnabled: boolean;
   voiceAutoplay: boolean;
-  // Browser voice, used when the server has no text-to-speech backend.
+  // voiceName and voicePitch shape the browser voice, serverVoice the server's.
   voiceName: string;
+  serverVoice: string;
   voicePitch: number;
   voiceRate: number;
   // IANA time zone for dates in answers; '' = this device's zone.

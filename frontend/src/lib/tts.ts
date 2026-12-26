@@ -30,6 +30,8 @@ interface TtsStore {
   available: boolean | null;
   /** The server has no voice, so the browser's own voices are used. */
   usesBrowserVoice: boolean;
+  /** Voices the server offers; empty when it does not say. */
+  serverVoices: string[];
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
   speak: (id: string, text: string) => Promise<void>;
@@ -54,6 +56,16 @@ function savedVoicePrefs(): VoicePrefs {
   } catch {
     return DEFAULT_VOICE_PREFS;
   }
+}
+
+/** Leave the server's own defaults alone unless it lists its voices. */
+function serverVoiceOptions(voices: string[]): { voiceId?: string; speed?: number } {
+  if (voices.length === 0) return {};
+  const { serverVoice, voiceRate } = savedVoicePrefs();
+  return {
+    voiceId: voices.includes(serverVoice) ? serverVoice : undefined,
+    speed: voiceRate,
+  };
 }
 
 /** Only a stream ending in the active conversation may trigger autoplay. */
@@ -102,6 +114,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
   errorId: null,
   available: null,
   usesBrowserVoice: false,
+  serverVoices: [],
   autoSpokenId: null,
 
   ensureHealth: () => {
@@ -109,7 +122,11 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     healthProbe = fetchTtsHealth()
       .then((health) => {
         const fallback = !health.available && browserVoiceSupported();
-        set({ available: health.available || fallback, usesBrowserVoice: fallback });
+        set({
+          available: health.available || fallback,
+          usesBrowserVoice: fallback,
+          serverVoices: health.voices ?? [],
+        });
         if (!health.available) healthProbe = null;
       })
       .catch(() => {
@@ -149,7 +166,10 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     controller = ac;
 
     try {
-      const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
+      const blob = await synthesizeSpeech(trimmed, {
+        ...serverVoiceOptions(get().serverVoices),
+        signal: ac.signal,
+      });
       if (mine !== token) return;
 
       const url = URL.createObjectURL(blob);
@@ -202,6 +222,7 @@ export function __resetTtsForTests(): void {
     errorId: null,
     available: null,
     usesBrowserVoice: false,
+    serverVoices: [],
     autoSpokenId: null,
   });
 }

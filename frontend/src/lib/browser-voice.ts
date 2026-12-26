@@ -6,6 +6,8 @@
 export interface VoicePrefs {
   /** Browser voice name; '' picks the best available Jarvis-like voice. */
   voiceName: string;
+  /** Server voice id; '' uses the server's default. */
+  serverVoice: string;
   /** 0.5 (deep) to 1.5 (high). */
   voicePitch: number;
   /** 0.6 (slow) to 1.6 (fast). */
@@ -14,6 +16,7 @@ export interface VoicePrefs {
 
 export const DEFAULT_VOICE_PREFS: VoicePrefs = {
   voiceName: '',
+  serverVoice: '',
   voicePitch: 0.8,
   voiceRate: 1.05,
 };
