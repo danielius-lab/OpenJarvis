@@ -16,7 +16,7 @@ if [[ "${1:-}" != "--pulled" ]]; then
 fi
 
 # --inexact keeps the Rust extension that setup.sh built separately.
-uv sync --inexact --extra server --extra voice-onnx
+uv sync --inexact --extra server --extra voice-onnx --extra speech
 bash .devcontainer/voice.sh
 
 echo "==> Building the web page"

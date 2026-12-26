@@ -1,7 +1,36 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
+import { createPauseDetector, setMicLevel } from '../lib/talk';
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
+
+/** Watch loudness and report once when the speaker has finished. */
+function watchMicrophone(stream: MediaStream, onEnd: (verdict: 'done' | 'silent') => void) {
+  const context = new AudioContext();
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 1024;
+  context.createMediaStreamSource(stream).connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  const check = createPauseDetector(performance.now());
+  // A timer, not animation frames: those stop when the tab is in the background.
+  const timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(samples);
+    const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+    const level = Math.min(1, rms * 8);
+    setMicLevel(level);
+    const verdict = check(level, performance.now());
+    if (verdict) {
+      stop();
+      onEnd(verdict);
+    }
+  }, 50);
+  const stop = () => {
+    clearInterval(timer);
+    setMicLevel(0);
+    if (context.state !== 'closed') void context.close();
+  };
+  return stop;
+}
 
 export function useSpeech() {
   const [state, setState] = useState<SpeechState>('idle');
@@ -10,6 +39,17 @@ export function useSpeech() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const stopWatchingRef = useRef<(() => void) | null>(null);
+
+  const releaseMicrophone = useCallback(() => {
+    stopWatchingRef.current?.();
+    stopWatchingRef.current = null;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  }, []);
+
+  // Leaving the page must not leave the microphone on.
+  useEffect(() => releaseMicrophone, [releaseMicrophone]);
 
   // Check if speech backend is available on mount
   useEffect(() => {
@@ -18,7 +58,9 @@ export function useSpeech() {
       .catch(() => setAvailable(false));
   }, []);
 
-  const startRecording = useCallback(async (): Promise<void> => {
+  const startRecording = useCallback(async (
+    onEnd: (verdict: 'done' | 'silent') => void,
+  ): Promise<void> => {
     setError(null);
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -40,11 +82,24 @@ export function useSpeech() {
       recorder.start();
       mediaRecorderRef.current = recorder;
       setState('recording');
-    } catch (err) {
-      setError('Microphone access denied');
+      stopWatchingRef.current = watchMicrophone(stream, onEnd);
+    } catch {
+      releaseMicrophone();
+      setError('Microphone blocked. Allow it from the icon beside the address bar.');
       setState('idle');
     }
-  }, []);
+  }, [releaseMicrophone]);
+
+  /** Stop without transcribing, for when nothing was said. */
+  const cancelRecording = useCallback(() => {
+    const recorder = mediaRecorderRef.current;
+    if (recorder?.state === 'recording') {
+      recorder.onstop = null;
+      recorder.stop();
+    }
+    releaseMicrophone();
+    setState('idle');
+  }, [releaseMicrophone]);
 
   const stopRecording = useCallback(async (): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -57,9 +112,7 @@ export function useSpeech() {
       recorder.onstop = async () => {
         setState('transcribing');
 
-        // Stop all audio tracks
-        streamRef.current?.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
+        releaseMicrophone();
 
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         chunksRef.current = [];
@@ -78,7 +131,7 @@ export function useSpeech() {
 
       recorder.stop();
     });
-  }, []);
+  }, [releaseMicrophone]);
 
   return {
     state,
@@ -86,6 +139,7 @@ export function useSpeech() {
     available,
     startRecording,
     stopRecording,
+    cancelRecording,
     isRecording: state === 'recording',
     isTranscribing: state === 'transcribing',
   };

@@ -5,16 +5,14 @@ interface MicButtonProps {
   state: SpeechState;
   onClick: () => void;
   disabled?: boolean;
-  reason?: 'not-enabled' | 'no-backend' | 'streaming';
+  reason?: 'no-backend' | 'streaming';
 }
 
 export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) {
   const [showTooltip, setShowTooltip] = useState(false);
 
   const tooltipText =
-    reason === 'not-enabled'
-      ? 'Enable in Settings'
-      : reason === 'no-backend'
+    reason === 'no-backend'
         ? 'Speech backend not configured'
         : reason === 'streaming'
           ? 'Wait for response'
@@ -34,6 +32,7 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
     >
       <button
         onClick={onClick}
+        aria-label={tooltipText}
         disabled={isInactive}
         className="p-2 rounded-xl transition-all shrink-0"
         style={{

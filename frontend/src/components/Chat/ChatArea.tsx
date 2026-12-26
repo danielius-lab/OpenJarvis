@@ -6,7 +6,8 @@ import { StreamingDots } from './StreamingDots';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
-import { Sparkles, PanelRightOpen, PanelRightClose, Database, MessageSquare, X } from 'lucide-react';
+import { JarvisCore } from './JarvisCore';
+import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X } from 'lucide-react';
 import { listConnectors } from '../../lib/connectors-api';
 
 function getGreeting(): string {
@@ -175,6 +176,11 @@ export function ChatArea() {
           </button>
         </div>
       )}
+      {!isEmpty && (
+        <div className="flex justify-center pt-3 pb-3 shrink-0">
+          <JarvisCore size={104} thinking={isCurrentChatStreaming} />
+        </div>
+      )}
       <div
         ref={listRef}
         onScroll={handleScroll}
@@ -182,11 +188,8 @@ export function ChatArea() {
       >
         {isEmpty ? (
           <div className="flex flex-col items-center justify-center h-full px-4">
-            <div
-              className="w-12 h-12 rounded-2xl flex items-center justify-center mb-4"
-              style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
-            >
-              <Sparkles size={24} />
+            <div className="mb-6">
+              <JarvisCore size={220} thinking={false} />
             </div>
             <h2 className="text-xl font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
               {getGreeting()}

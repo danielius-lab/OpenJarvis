@@ -13,7 +13,7 @@ $SUDO chown "$(id -u):$(id -g)" "$OPENJARVIS_HOME" "$OLLAMA_MODELS"
 echo "==> Installing OpenJarvis"
 command -v uv >/dev/null || pip install --user uv
 export PATH="$HOME/.local/bin:$PATH"
-uv sync --extra server --extra voice-onnx
+uv sync --extra server --extra voice-onnx --extra speech
 uv run --no-sync --with "maturin>=1.12.6,<2" maturin develop --release \
     -m rust/crates/openjarvis-python/Cargo.toml
 
@@ -24,8 +24,6 @@ echo "==> Building the web page"
     npx --yes "$npm_spec" ci --ignore-scripts
     npx --yes "$npm_spec" run build
 )
-
-bash .devcontainer/voice.sh
 
 echo "==> Installing Ollama and $MODEL"
 if ! command -v ollama >/dev/null; then
@@ -40,5 +38,7 @@ if [[ ! -f "$OPENJARVIS_HOME/config.toml" ]]; then
     .venv/bin/jarvis _bootstrap --write-config --engine ollama --model "$MODEL"
     .venv/bin/jarvis config set analytics.enabled false
 fi
+# After the config exists, because this adds to it.
+bash .devcontainer/voice.sh
 git rev-parse HEAD >"$OPENJARVIS_HOME/built-commit"
 echo "==> Setup finished"
