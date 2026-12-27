@@ -85,6 +85,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         endpoints. This only applies when an API key is configured at all, so
         keyless local use is unchanged.
         """
+        if path == "/v1/apps/google/callback":
+            # Google sends the browser here, without our key. The handler only
+            # accepts the random state of a sign-in that was started with it.
+            return False
         return (
             path.startswith("/v1/")
             or path.startswith("/api/")

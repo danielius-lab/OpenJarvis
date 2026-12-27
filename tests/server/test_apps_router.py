@@ -1,0 +1,301 @@
+"""Connecting apps from Settings, and using them in quick answers."""
+
+from __future__ import annotations
+
+import imaplib
+import json
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from openjarvis.connectors import live, oauth
+from openjarvis.server import apps_router as module
+
+NOW = datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc)
+CLIENT = {"client_id": "abc.apps.googleusercontent.com", "client_secret": "shh"}
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(oauth, "_CONNECTORS_DIR", tmp_path)
+    for name in ("CODESPACE_NAME", "OPENJARVIS_GOOGLE_CLIENT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    app = FastAPI()
+    app.include_router(module.apps_router)
+    return TestClient(app, base_url="http://localhost:8000")
+
+
+def _app(client, app_id, origin=""):
+    apps = client.get("/v1/apps", params={"origin": origin}).json()["apps"]
+    return next(a for a in apps if a["id"] == app_id)
+
+
+def _sign_in(client, **token):
+    client.post("/v1/apps/google/connect", json=CLIENT)
+    url = client.get("/v1/apps/google/start").json()["url"]
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    with respx.mock:
+        respx.post("https://oauth2.googleapis.com/token").respond(
+            json={"access_token": "at", "refresh_token": "rt", **token}
+        )
+        return client.get(
+            "/v1/apps/google/callback", params={"code": "c", "state": state}
+        )
+
+
+def test_redirect_address_in_a_codespace(client, monkeypatch):
+    """The server only sees localhost there, but Google needs the public address."""
+    monkeypatch.setenv("CODESPACE_NAME", "happy-robot")
+    public = "https://happy-robot-8000.app.github.dev"
+    expected = f"{public}/v1/apps/google/callback"
+    assert _app(client, "google", public)["redirect_uri"] == expected
+    assert _app(client, "google", "https://evil.example")["redirect_uri"] == expected
+
+
+def test_google_sign_in(client):
+    assert not _app(client, "google")["ready"]
+    assert client.get("/v1/apps/google/start").status_code == 400
+    assert _sign_in(client).status_code == 200
+    assert _app(client, "google")["connected"]
+    saved = json.loads((oauth._CONNECTORS_DIR / "gmail.json").read_text())
+    assert saved["refresh_token"] == "rt"
+
+    client.delete("/v1/apps/google")
+    google = _app(client, "google")
+    assert google["ready"] and not google["connected"]
+
+
+def test_google_callback_needs_a_started_sign_in(client):
+    client.post("/v1/apps/google/connect", json=CLIENT)
+    bad = client.get("/v1/apps/google/callback", params={"code": "c", "state": "x"})
+    assert bad.status_code == 400
+    assert not _app(client, "google")["connected"]
+
+
+def test_google_sign_in_without_ticked_boxes(client):
+    assert _sign_in(client, scope="openid").status_code == 400
+    assert not _app(client, "google")["connected"]
+
+
+def test_callback_passes_the_api_key_check():
+    from openjarvis.server.auth_middleware import AuthMiddleware
+
+    assert not AuthMiddleware._requires_auth("/v1/apps/google/callback")
+    assert AuthMiddleware._requires_auth("/v1/apps/google/start")
+
+
+def test_gmail_refuses_a_normal_password(client):
+    reply = client.post(
+        "/v1/apps/gmail/connect", json={"email": "a@b.c", "password": "hunter2"}
+    )
+    assert reply.status_code == 400
+    assert "app password" in reply.json()["detail"]
+    assert "hunter2" not in reply.text
+
+
+class FakeImap:
+    capabilities = ()
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def login(self, user, password):
+        if password != "abcdefghijklmnop":
+            raise imaplib.IMAP4.error("bad")
+        return "OK", []
+
+    def select(self, *args, **kwargs):
+        return "OK", [b"1"]
+
+    def response(self, name):
+        return name, [b"7"]
+
+    def uid(self, command, *args):
+        if command == "SEARCH":
+            return "OK", [b"1 2"]
+        assert "PEEK" in args[-1]
+        return "OK", [
+            (
+                b"1 (FLAGS (\\Seen) BODY[HEADER] {9}",
+                b"From: Bob <b@x.y>\r\nSubject: Old\r\n"
+                b"Date: Sun, 27 Dec 2026 08:00:00 +0000\r\n\r\n",
+            ),
+            b")",
+            (
+                b"2 (FLAGS () BODY[HEADER] {9}",
+                b"From: Ann <a@x.y>\r\nSubject: =?utf-8?q?Caf=C3=A9?=\r\n"
+                b"Date: Mon, 28 Dec 2026 08:00:00 +0000\r\n\r\n",
+            ),
+            b")",
+        ]
+
+    def close(self):
+        pass
+
+    def logout(self):
+        pass
+
+
+def test_gmail_app_password(client, monkeypatch):
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeImap)
+    wrong = {"email": "a@gmail.com", "password": "x" * 16}
+    reply = client.post("/v1/apps/gmail/connect", json=wrong)
+    assert reply.status_code == 400 and "refused" in reply.json()["detail"]
+
+    right = {"email": "a@gmail.com", "password": "abcd efgh ijkl mnop"}
+    assert client.post("/v1/apps/gmail/connect", json=right).status_code == 200
+    assert _app(client, "gmail")["connected"]
+    assert client.post("/v1/apps/gmail/test").json() == {"works": True}
+
+    facts = live.live_facts(["Do I have new emails?"], NOW)
+    assert "Monday 28 December, 08:00, unread, from Ann: Café" in facts
+    assert facts.index("Ann") < facts.index("Bob")
+
+
+@respx.mock
+def test_weather_needs_only_a_city(client):
+    respx.get("https://geocoding-api.open-meteo.com/v1/search").respond(
+        json={
+            "results": [
+                {"name": "Oslo", "country": "Norway", "latitude": 1, "longitude": 2}
+            ]
+        }
+    )
+    respx.get("https://api.open-meteo.com/v1/forecast").respond(
+        json={
+            "current": {"temperature_2m": -3.6, "weather_code": 71},
+            "daily": {
+                "time": ["2026-12-28"],
+                "weather_code": [3],
+                "temperature_2m_max": [1.2],
+                "temperature_2m_min": [-6.1],
+                "precipitation_probability_max": [None],
+            },
+        }
+    )
+    reply = client.post("/v1/apps/weather/connect", json={"location": "oslo"})
+    assert reply.status_code == 200
+    facts = live.live_facts(["Will it snow tomorrow?"], NOW)
+    assert "Now in Oslo, Norway: -4 degrees Celsius, light snow" in facts
+
+
+@respx.mock
+def test_calendar_facts(client):
+    _sign_in(client)
+    base = "https://www.googleapis.com/calendar/v3"
+    respx.get(f"{base}/users/me/calendarList").respond(
+        json={"items": [{"id": "a#b@group", "selected": True}, {"id": "off"}]}
+    )
+    events = respx.get(url__startswith=f"{base}/calendars/a%23b%40group/events")
+    events.respond(
+        json={
+            "items": [
+                {
+                    "summary": "Over",
+                    "start": {"dateTime": "2026-12-28T07:00:00Z"},
+                    "end": {"dateTime": "2026-12-28T08:00:00Z"},
+                },
+                {
+                    "summary": "Dentist",
+                    "start": {"dateTime": "2026-12-28T14:00:00Z"},
+                    "end": {"dateTime": "2026-12-28T15:00:00Z"},
+                },
+                {"summary": "Party", "start": {"date": "2026-12-29"}},
+            ]
+        }
+    )
+    facts = live.live_facts(["What's on my calendar?"], NOW)
+    assert "Monday 28 December, 14:00 to 15:00: Dentist" in facts
+    assert "Tuesday 29 December, all day: Party" in facts
+    assert "Over" not in facts
+
+
+@respx.mock
+def test_a_failing_app_is_explained(client):
+    _sign_in(client)
+    respx.get(url__startswith="https://www.googleapis.com/").mock(
+        return_value=httpx.Response(403)
+    )
+    facts = live.live_facts(["any meetings today?"], NOW)
+    assert "could not be read, because access was refused" in facts
+
+
+@pytest.mark.parametrize(
+    "questions, topics",
+    [
+        (["What's on my calendar today?"], ["calendar"]),
+        (["Do I have any new emails?"], ["mail"]),
+        (["What's on my calendar today?", "And tomorrow?"], ["calendar"]),
+        (["What is the weather like"], ["weather"]),
+        (["What's the weather like?"], ["weather"]),
+        (["What is the capital of Spain?"], []),
+        (["What is an email?"], []),
+        (["Can you write an email to my boss?"], []),
+        ([], []),
+    ],
+)
+def test_topics(questions, topics):
+    assert live.topics_for(questions) == topics
+
+
+def test_not_connected_is_said(client):
+    assert live.live_facts(["Read my emails"], NOW) == ""
+    assert "cannot see your Gmail" in live.missing_app(["Read my emails"])
+    assert "city" in live.missing_app(["What's the weather like?"])
+    assert not live.missing_app(["I need to finish my tasks, any tips?"])
+    assert live.live_facts(["Tell me a joke"], NOW) == ""
+    assert not live.can_answer(["Read my emails"])
+
+
+def test_connected_app_can_answer(client):
+    _sign_in(client)
+    assert live.can_answer(["Read my emails"])
+    assert not live.can_answer(["Tell me a joke"])
+
+
+def test_quick_answers_get_the_facts(client, monkeypatch):
+    """A streamed answer without tools sees the app the question is about."""
+    from openjarvis.server.app import create_app
+
+    seen = []
+
+    class Engine:
+        engine_id = "mock"
+        is_cloud = False
+
+        def health(self):
+            return True
+
+        def list_models(self):
+            return ["m"]
+
+        async def stream(self, messages, **kwargs):
+            seen.append(messages[-1].text)
+            yield "ok"
+
+    monkeypatch.setattr(
+        live,
+        "gmail_imap",
+        lambda: type("Box", (), {"is_connected": lambda self: True})(),
+    )
+    monkeypatch.setattr(
+        live, "read_imap_mail", lambda now, question="": ["from Ann: Hello"]
+    )
+    server = TestClient(create_app(Engine(), "m"))
+    for text in ("Any new emails?", "Tell me a joke"):
+        server.post(
+            "/v1/chat/completions",
+            json={
+                "model": "m",
+                "stream": True,
+                "spoken": True,
+                "messages": [{"role": "user", "content": text}],
+            },
+        )
+    assert "from Ann: Hello" in seen[0]
+    assert "Ann" not in seen[1]

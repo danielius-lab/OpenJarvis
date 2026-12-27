@@ -10,6 +10,7 @@ import uuid
 import weakref
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -107,6 +108,49 @@ def _add_spoken_style(messages: list[Message]) -> list[Message]:
             *messages[1:],
         ]
     return [Message(role=Role.SYSTEM, content=_SPOKEN_STYLE), *messages]
+
+
+async def _live_app_facts(messages, app_config) -> tuple[str, str]:
+    """What the user's apps say about the question, or a ready answer instead."""
+    questions = [m.content for m in messages if m.role == "user" and m.content]
+    try:
+        from openjarvis.connectors.live import live_facts, missing_app, topics_for
+        from openjarvis.prompt.time_context import resolve_timezone
+
+        if not topics_for(questions):
+            return "", ""
+        reply = await asyncio.to_thread(missing_app, questions)
+        if reply:
+            return "", reply
+        prompt_config = getattr(app_config, "system_prompt", None)
+        _, zone = resolve_timezone(getattr(prompt_config, "timezone", "") or "")
+        now = datetime.now(zone)
+        return await asyncio.to_thread(live_facts, questions, now), ""
+    except Exception:
+        logging.getLogger("openjarvis.server").warning(
+            "Reading the connected apps failed", exc_info=True
+        )
+        return "", ""
+
+
+def _add_live_facts(messages: list[Message], facts: str) -> list[Message]:
+    """Put *facts* before the question and the rules for them in the system message.
+
+    Small models only use the facts when they stand right next to the question.
+    """
+    from openjarvis.connectors.live import LIVE_RULES
+
+    messages = list(messages)
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i].role == Role.USER:
+            text = f"{facts}\n\n{messages[i].text}"
+            messages[i] = replace(messages[i], content=text)
+            break
+    if messages[0].role == Role.SYSTEM:
+        first = f"{messages[0].text}\n\n{LIVE_RULES}"
+        messages[0] = replace(messages[0], content=first)
+        return messages
+    return [Message(role=Role.SYSTEM, content=LIVE_RULES), *messages]
 
 
 def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message]:
@@ -219,6 +263,13 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         and not (request_body.stream and _is_wake_line(request_body.messages))
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
+    if use_server_agent and request_body.stream:
+        from openjarvis.connectors.live import can_answer
+
+        # The agent's tools cannot see the connected apps; the quick path can.
+        asked = [m.content for m in request_body.messages if m.role == "user"]
+        if await asyncio.to_thread(can_answer, [q for q in asked if q]):
+            use_server_agent = False
     local_model = getattr(request.app.state, "model", "") or ""
     if (
         model.startswith("groq/")
@@ -1118,6 +1169,11 @@ async def _handle_stream(
     messages = _ensure_identity_prompt(messages, app_config)
     if req.spoken:
         messages = _add_spoken_style(messages)
+    fixed_reply = _WAKE_REPLY if _is_wake_line(req.messages) else ""
+    if not fixed_reply:
+        facts, fixed_reply = await _live_app_facts(req.messages, app_config)
+        if facts:
+            messages = _add_live_facts(messages, facts)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
     # Last user message — recorded as the trace query.
@@ -1152,8 +1208,8 @@ async def _handle_stream(
         )
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
-        async def wake_reply():
-            yield _WAKE_REPLY
+        async def ready_reply():
+            yield fixed_reply
 
         async def groq_or_local():
             """Use Groq, or the local model when Groq does not answer."""
@@ -1192,8 +1248,8 @@ async def _handle_stream(
             # mis-route the request to a cloud backend (MultiEngine routing
             # confusion), which is detected by checking the routed engine's
             # is_cloud attribute.
-            if _is_wake_line(req.messages):
-                token_iter = wake_reply()
+            if fixed_reply:
+                token_iter = ready_reply()
             elif use_cloud and get_provider(model) == "groq":
                 token_iter = groq_or_local()
             elif use_cloud:
