@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
 import { useAppStore } from '../lib/store';
 import { createPauseDetector, setMicLevel } from '../lib/talk';
+import { isWakeLine } from '../lib/wake-line';
 
 /**
  * Always English, like his voice: left to guess, he takes an accent for another
@@ -9,10 +10,22 @@ import { createPauseDetector, setMicLevel } from '../lib/talk';
  */
 const HEARING = { language: 'en', hotwords: "Hey Jarvis. Wake up, daddy's home." };
 
+function transcribe(blob: Blob) {
+  return transcribeAudio(blob, undefined, {
+    ...HEARING,
+    // Choosing a local model keeps the recordings private as well.
+    online: useAppStore.getState().selectedModel.startsWith('groq/'),
+  }).then((result) => result.text);
+}
+
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
 
-/** Watch loudness and report once when the speaker has finished. */
-function watchMicrophone(stream: MediaStream, onEnd: (verdict: 'done' | 'silent') => void) {
+/** Watch loudness: report pauses, and once when the speaker has finished. */
+function watchMicrophone(
+  stream: MediaStream,
+  onEnd: (verdict: 'done' | 'silent') => void,
+  onPause: (verdict: 'quiet' | 'resumed') => void,
+) {
   const context = new AudioContext();
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
@@ -26,7 +39,8 @@ function watchMicrophone(stream: MediaStream, onEnd: (verdict: 'done' | 'silent'
     const level = Math.min(1, rms * 8);
     setMicLevel(level);
     const verdict = check(level, performance.now());
-    if (verdict) {
+    if (verdict === 'quiet' || verdict === 'resumed') onPause(verdict);
+    else if (verdict) {
       stop();
       onEnd(verdict);
     }
@@ -47,6 +61,9 @@ export function useSpeech() {
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const stopWatchingRef = useRef<(() => void) | null>(null);
+  /** The words so far, worked out during a pause; null once there is more. */
+  const earlyRef = useRef<Promise<string> | null>(null);
+  const earlyBusyRef = useRef(false);
 
   const releaseMicrophone = useCallback(() => {
     stopWatchingRef.current?.();
@@ -93,10 +110,31 @@ export function useSpeech() {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
 
+      earlyRef.current = null;
       recorder.start();
       mediaRecorderRef.current = recorder;
       setState('recording');
-      stopWatchingRef.current = watchMicrophone(stream, onEnd);
+      stopWatchingRef.current = watchMicrophone(stream, onEnd, (verdict) => {
+        earlyRef.current = null;
+        // One at a time: a slow computer would only fall further behind.
+        if (verdict === 'resumed' || earlyBusyRef.current) return;
+        // Runs after the handler above has stored the newest sound.
+        recorder.addEventListener('dataavailable', () => {
+          if (recorder.state !== 'recording') return;
+          earlyBusyRef.current = true;
+          const early = transcribe(new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' }));
+          earlyRef.current = early;
+          early
+            .then((text) => {
+              // This line is complete: there is no need to wait for more.
+              const current = earlyRef.current === early && mediaRecorderRef.current === recorder;
+              if (current && recorder.state === 'recording' && isWakeLine(text)) onEnd('done');
+            })
+            .catch(() => {}) // The whole recording is tried at the end.
+            .finally(() => { earlyBusyRef.current = false; });
+        }, { once: true });
+        recorder.requestData();
+      });
       return true;
     } catch {
       releaseMicrophone();
@@ -125,6 +163,8 @@ export function useSpeech() {
         return;
       }
 
+      const early = earlyRef.current;
+      earlyRef.current = null;
       recorder.onstop = async () => {
         setState('transcribing');
 
@@ -134,13 +174,9 @@ export function useSpeech() {
         chunksRef.current = [];
 
         try {
-          const result = await transcribeAudio(blob, undefined, {
-            ...HEARING,
-            // Choosing a local model keeps the recordings private as well.
-            online: useAppStore.getState().selectedModel.startsWith('groq/'),
-          });
+          const text = (await early?.catch(() => null)) ?? (await transcribe(blob));
           setState('idle');
-          resolve(result.text);
+          resolve(text);
         } catch (err) {
           setState('idle');
           const msg = err instanceof Error ? err.message : 'Transcription failed';

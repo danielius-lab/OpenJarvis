@@ -95,6 +95,30 @@ export function shouldAutoplayFinishedReply(
     && lastMessage.id !== autoSpokenId;
 }
 
+/** Clips made in advance, by text and voice. */
+const prepared = new Map<string, Promise<Blob>>();
+
+function makeClip(text: string, voices: string[], signal?: AbortSignal): Promise<Blob> {
+  const options = serverVoiceOptions(voices);
+  return prepared.get(JSON.stringify([text, options])) ?? synthesizeSpeech(text, { ...options, signal });
+}
+
+/** Have his voice ready for a reply known in advance. */
+export async function prepareReply(text: string): Promise<void> {
+  const { available, usesBrowserVoice, serverVoices } = useTtsStore.getState();
+  if (!available || usesBrowserVoice) return;
+  const options = serverVoiceOptions(serverVoices);
+  for (const sentence of takeSentences(text, 0, true).sentences) {
+    const speakable = toSpeakableText(sentence);
+    const key = JSON.stringify([speakable, options]);
+    if (prepared.has(key)) continue;
+    const clip = synthesizeSpeech(speakable, options);
+    prepared.set(key, clip);
+    // One after the other; a failed one is simply made when it is needed.
+    await clip.catch(() => prepared.delete(key));
+  }
+}
+
 function releaseClip(): void {
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
@@ -246,10 +270,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
         if (!/[\p{L}\p{N}]/u.test(speakable)) continue;
         const blob = browser
           ? Promise.resolve(null)
-          : lastBlob.then(() => synthesizeSpeech(speakable, {
-              ...serverVoiceOptions(get().serverVoices),
-              signal: ac.signal,
-            }));
+          : lastBlob.then(() => makeClip(speakable, get().serverVoices, ac.signal));
         lastBlob = blob;
         // Failures are handled when the clip's turn comes.
         blob.catch(() => {});
@@ -323,6 +344,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
 /** Test seam: reset module-level playback handles between cases. */
 export function __resetTtsForTests(): void {
   teardown();
+  prepared.clear();
   token = 0;
   healthProbe = null;
   useTtsStore.setState({

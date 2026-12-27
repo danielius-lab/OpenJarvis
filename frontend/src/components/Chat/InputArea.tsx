@@ -13,6 +13,7 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
+import { isWakeLine, WAKE_REPLY } from '../../lib/wake-line';
 import { useTalkStore } from '../../lib/talk';
 import { useTtsStore } from '../../lib/tts';
 import type {
@@ -82,7 +83,8 @@ function useResearchCorpusSync(enabled: boolean): {
   return state;
 }
 
-export function InputArea() {
+/** `voiceOnly`: runs a spoken conversation; answers are always read aloud. */
+export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -102,7 +104,7 @@ export function InputArea() {
   const setStreamState = useAppStore((s) => s.setStreamState);
   const resetStream = useAppStore((s) => s.resetStream);
   const modelLoading = useAppStore((s) => s.modelLoading);
-  const deepResearch = useAppStore((s) => s.deepResearch);
+  const deepResearch = useAppStore((s) => s.deepResearch) && !voiceOnly;
   const setDeepResearch = useAppStore((s) => s.setDeepResearch);
   const useTools = useAppStore((s) => s.useTools);
   const setUseTools = useAppStore((s) => s.setUseTools);
@@ -216,7 +218,7 @@ export function InputArea() {
     // reply is read out by ChatArea instead.
     const { voiceOutputEnabled, voiceAutoplay } = useAppStore.getState().settings;
     const tts = useTtsStore.getState();
-    const reply = !deepResearch && voiceOutputEnabled && voiceAutoplay && tts.available
+    const reply = !deepResearch && (voiceOnly || (voiceOutputEnabled && voiceAutoplay)) && tts.available
       ? tts.startReply(assistantMsg.id)
       : null;
 
@@ -251,7 +253,9 @@ export function InputArea() {
     });
 
     try {
-      if (deepResearch) {
+      if (!deepResearch && isWakeLine(content)) {
+        accumulatedContent = WAKE_REPLY;
+      } else if (deepResearch) {
         for await (const ev of streamResearch(
           content,
           selectedModel,
@@ -547,6 +551,7 @@ export function InputArea() {
     setStreamState,
     resetStream,
     deepResearch,
+    voiceOnly,
     useTools,
     temperature,
     maxTokens,
@@ -622,6 +627,12 @@ export function InputArea() {
   useEffect(() => () => useTalkStore.setState({
     state: 'idle', live: false, toggle: null, interrupt: null,
   }), []);
+  // Leaving a spoken conversation silences him.
+  useEffect(() => () => {
+    if (!voiceOnly) return;
+    abortRef.current?.abort();
+    useTtsStore.getState().stop();
+  }, [voiceOnly]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {

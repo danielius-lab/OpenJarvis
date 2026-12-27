@@ -4,23 +4,17 @@ import {
   AudioLines,
   MessageSquare,
   Plus,
-  BarChart3,
   Settings,
   Search,
   PanelLeftClose,
   PanelLeft,
   Cpu,
-  Rocket,
-  Bot,
   Sun,
   Moon,
   Monitor,
   Loader2,
-  ScrollText,
-  Database,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
-import { liveUrl, openLiveWindow } from '../../lib/live-window';
 import { useAppStore } from '../../lib/store';
 
 export function Sidebar() {
@@ -47,21 +41,17 @@ export function Sidebar() {
   const handleNewChat = () => {
     // Don't create a new chat if the current one is empty
     if (messages.length === 0) {
-      navigate('/');
+      navigate('/chat');
       return;
     }
     createConversation(selectedModel);
-    navigate('/');
+    navigate('/chat');
   };
 
   const navItems = [
-    { path: '/', icon: MessageSquare, label: 'Chat' },
-    { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
-    { path: '/data-sources', icon: Database, label: 'Data Sources' },
-    { path: '/agents', icon: Bot, label: 'Agents' },
-    { path: '/logs', icon: ScrollText, label: 'Logs' },
+    { path: '/', icon: AudioLines, label: 'Jarvis' },
+    { path: '/chat', icon: MessageSquare, label: 'Chat' },
     { path: '/settings', icon: Settings, label: 'Settings' },
-    { path: '/get-started', icon: Rocket, label: 'Get Started' },
   ];
 
   return (
@@ -168,18 +158,6 @@ export function Sidebar() {
                 ⌘K
               </kbd>
             )}
-          </button>
-
-          <button
-            onClick={() => {
-              if (!openLiveWindow()) navigate(liveUrl(selectedModel));
-            }}
-            className="mx-3 mb-2 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium cursor-pointer"
-            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
-            title="Open Jarvis in his own window, voice only"
-          >
-            <AudioLines size={16} />
-            Talk live
           </button>
 
           {/* Search */}
