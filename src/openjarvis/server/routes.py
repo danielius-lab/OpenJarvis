@@ -61,7 +61,12 @@ def _to_messages(chat_messages) -> list[Message]:
     return messages
 
 
-_WAKE_LINE = re.compile(r"\bwake up\W+dadd(?:y\W?s|ies|y is) home\b", re.I)
+# Loose on purpose: "daddy's" is often misheard. Only a short message counts.
+_WAKE_LINE = re.compile(
+    r"\W*(?:(?:hey|ok|okay)\W+)?(?:jarvis\W+)?"
+    r"wake up\W+(?:[\w'\u2019]+\W+){1,3}home\W*",
+    re.I,
+)
 _WAKE_REPLY = (
     "Welcome home, sir. I am awake and at your service. What shall we do first?"
 )
@@ -70,7 +75,7 @@ _WAKE_REPLY = (
 def _is_wake_line(messages) -> bool:
     """Whether the last message is the line from the film."""
     last = messages[-1] if messages else None
-    return last is not None and bool(_WAKE_LINE.search(last.content or ""))
+    return last is not None and bool(_WAKE_LINE.fullmatch(last.content or ""))
 
 
 _SPOKEN_STYLE = (

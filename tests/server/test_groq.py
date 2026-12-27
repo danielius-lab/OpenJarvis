@@ -131,7 +131,12 @@ async def test_request_sent_to_groq(monkeypatch):
 @pytest.mark.parametrize("spoken", [True, False])
 @pytest.mark.parametrize(
     "line",
-    ["Wake up, daddy's home!", "wake up daddys home", "Wake up. Daddy\u2019s home"],
+    [
+        "Wake up, daddy's home!",
+        "wake up daddys home",
+        "Hey Jarvis, wake up, that is home.",
+        "Wake up. Daddy\u2019s home",
+    ],
 )
 def test_movie_line_is_answered_without_any_model(
     client, engine, monkeypatch, line, spoken
@@ -146,7 +151,11 @@ def test_movie_line_is_answered_without_any_model(
     assert engine.models_used == []
 
 
-def test_other_messages_about_home_reach_the_model(client, engine):
-    messages = [{"role": "user", "content": "When is daddy's home game?"}]
+@pytest.mark.parametrize(
+    "line",
+    ["When is daddy's home game?", "How do I wake up my kids when we are at home?"],
+)
+def test_other_messages_about_home_reach_the_model(client, engine, line):
+    messages = [{"role": "user", "content": line}]
     ask(client, model="qwen3.5:2b", messages=messages)
     assert engine.models_used == ["qwen3.5:2b"]

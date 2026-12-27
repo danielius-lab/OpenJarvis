@@ -2,6 +2,12 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
 import { createPauseDetector, setMicLevel } from '../lib/talk';
 
+/**
+ * Always English, like his voice: left to guess, he takes an accent for another
+ * language and writes nonsense. The hint is for names and lines he should know.
+ */
+const HEARING = { language: 'en', hotwords: "Hey Jarvis. Wake up, daddy's home." };
+
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
 
 /** Watch loudness and report once when the speaker has finished. */
@@ -120,7 +126,7 @@ export function useSpeech() {
         chunksRef.current = [];
 
         try {
-          const result = await transcribeAudio(blob);
+          const result = await transcribeAudio(blob, undefined, HEARING);
           setState('idle');
           resolve(result.text);
         } catch (err) {
