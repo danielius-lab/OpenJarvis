@@ -37,13 +37,14 @@ wait_for http://127.0.0.1:8000/health Jarvis "$OPENJARVIS_HOME/server.log"
 warm_up() {
     local api=http://127.0.0.1:8000/v1 sound
     sound="$(mktemp)"
-    curl -s -o /dev/null "$api/chat/completions" \
-        -H 'Content-Type: application/json' \
-        -d '{"model":"qwen3.5:2b","stream":true,"use_tools":false,"spoken":true,"messages":[{"role":"user","content":"Hello"}]}'
+    # Voice first: the page waits for it, and the model keeps every core busy.
     curl -sf -o "$sound" "$api/speech/synthesize" \
         -H 'Content-Type: application/json' -d '{"text":"I am ready."}' &&
         curl -s -o /dev/null -F "file=@$sound;filename=ready.wav" "$api/speech/transcribe"
     rm -f "$sound"
+    curl -s -o /dev/null "$api/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"qwen3.5:2b","stream":true,"use_tools":false,"spoken":true,"messages":[{"role":"user","content":"Hello"}]}'
 }
 export -f warm_up
 setsid nohup bash -c warm_up >/dev/null 2>&1 </dev/null &

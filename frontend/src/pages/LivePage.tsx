@@ -34,6 +34,18 @@ export function LivePage() {
   useEffect(() => {
     if (!waking && micReady) setAwake(true);
   }, [waking, micReady]);
+  // Say what is missing once waiting takes longer than usual.
+  const [waited, setWaited] = useState(0);
+  useEffect(() => {
+    if (awake) return;
+    const timer = setInterval(() => setWaited((s) => s + 5), 5000);
+    return () => clearInterval(timer);
+  }, [awake]);
+  const missing = [
+    !selectedModel && 'his brain',
+    !voiceReady && 'his voice',
+    !micReady && 'his hearing',
+  ].filter(Boolean).join(', ');
   useEffect(() => {
     if (awake) void prepareReply(WAKE_REPLY);
   }, [awake]);
@@ -62,9 +74,15 @@ export function LivePage() {
     <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden">
       <div className="relative z-10">
         {!awake ? (
-          <p role="status" className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-            Jarvis is waking up...
-          </p>
+          <div role="status" className="text-sm text-center" style={{ color: 'var(--color-text-secondary)' }}>
+            <p>Jarvis is waking up...</p>
+            {waited >= 10 && missing && <p className="mt-2 text-xs">Waiting for {missing}.</p>}
+            {waited >= 120 && (
+              <p className="mt-2 text-xs">
+                This is taking too long. Refresh the page, or stop and reopen the codespace.
+              </p>
+            )}
+          </div>
         ) : (
           <JarvisCore size={size} thinking={thinking} />
         )}

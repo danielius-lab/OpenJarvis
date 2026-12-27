@@ -478,3 +478,19 @@ def test_local_hearing_takes_over_when_groq_fails(client, monkeypatch):
 
     _groq(monkeypatch, lambda request: httpx.Response(429))
     assert _transcribe(client, online="true") == "Hello world"
+
+
+def test_groq_alone_is_enough_to_hear(app_with_speech, monkeypatch):
+    import httpx
+
+    app_with_speech.state.speech_backend = None
+    client = TestClient(app_with_speech)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    assert client.get("/v1/speech/health").json()["available"] is False
+
+    _groq(monkeypatch, lambda request: httpx.Response(200, json={"text": "Hello"}))
+    assert client.get("/v1/speech/health").json()["available"] is True
+    assert _transcribe(client, online="true") == "Hello"
+    # Without permission to go online there is nothing left to hear with.
+    files = {"file": ("a.webm", b"sound", "audio/webm")}
+    assert client.post("/v1/speech/transcribe", files=files).status_code == 501
