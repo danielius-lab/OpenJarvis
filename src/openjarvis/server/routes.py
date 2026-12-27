@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.server.look_up import LOOK_UP_RULES, LookUps
 from openjarvis.server.model_capabilities import is_embed_only_model
 from openjarvis.server.models import (
     ChatCompletionChunk,
@@ -84,7 +85,8 @@ _SPOKEN_STYLE = (
     "calm, polite, quick-witted butler, in one or two short sentences, the first "
     "one only a few words long. Use plain "
     "words only: no lists, no formatting, no emoji. Always answer in English, "
-    "because your voice only speaks English."
+    "because your voice only speaks English. Write units and symbols as words, "
+    "such as degrees Celsius, percent or kilometers per hour."
 )
 
 
@@ -110,21 +112,35 @@ def _add_spoken_style(messages: list[Message]) -> list[Message]:
     return [Message(role=Role.SYSTEM, content=_SPOKEN_STYLE), *messages]
 
 
+def _local_now(app_config) -> datetime:
+    """The time where the user is."""
+    from openjarvis.prompt.time_context import resolve_timezone
+
+    prompt_config = getattr(app_config, "system_prompt", None)
+    _, zone = resolve_timezone(getattr(prompt_config, "timezone", "") or "")
+    return datetime.now(zone)
+
+
+def _add_look_up_rules(messages: list[Message]) -> list[Message]:
+    """Tell the model that it can look things up."""
+    if messages and messages[0].role == Role.SYSTEM:
+        text = f"{messages[0].text}\n\n{LOOK_UP_RULES}"
+        return [replace(messages[0], content=text), *messages[1:]]
+    return [Message(role=Role.SYSTEM, content=LOOK_UP_RULES), *messages]
+
+
 async def _live_app_facts(messages, app_config) -> tuple[str, str]:
     """What the user's apps say about the question, or a ready answer instead."""
     questions = [m.content for m in messages if m.role == "user" and m.content]
     try:
         from openjarvis.connectors.live import live_facts, missing_app, topics_for
-        from openjarvis.prompt.time_context import resolve_timezone
 
         if not topics_for(questions):
             return "", ""
         reply = await asyncio.to_thread(missing_app, questions)
         if reply:
             return "", reply
-        prompt_config = getattr(app_config, "system_prompt", None)
-        _, zone = resolve_timezone(getattr(prompt_config, "timezone", "") or "")
-        now = datetime.now(zone)
+        now = _local_now(app_config)
         return await asyncio.to_thread(live_facts, questions, now), ""
     except Exception:
         logging.getLogger("openjarvis.server").warning(
@@ -1131,6 +1147,8 @@ async def _handle_stream_tools(
 
 # How long the online model may take to begin before the local one takes over.
 _ONLINE_START_SECONDS = 8.0
+# The same once it is searching the internet.
+_LOOK_UP_SECONDS = 20.0
 
 
 def _online_token_limit(req: ChatCompletionRequest) -> int:
@@ -1170,8 +1188,12 @@ async def _handle_stream(
     if req.spoken:
         messages = _add_spoken_style(messages)
     fixed_reply = _WAKE_REPLY if _is_wake_line(req.messages) else ""
+    # Someone else's email must not be able to send the user's data into a web
+    # search, so there is no looking up once the apps have been read.
+    look_ups_allowed = False
     if not fixed_reply:
         facts, fixed_reply = await _live_app_facts(req.messages, app_config)
+        look_ups_allowed = not facts
         if facts:
             messages = _add_live_facts(messages, facts)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
@@ -1214,11 +1236,33 @@ async def _handle_stream(
         async def groq_or_local():
             """Use Groq, or the local model when Groq does not answer."""
             nonlocal actual_telemetry_engine
+            look_ups = LookUps(_local_now(app_config)) if look_ups_allowed else None
+            asked = _add_look_up_rules(messages) if look_ups else messages
             tokens = stream_cloud(
-                model, messages, req.temperature, _online_token_limit(req)
+                model,
+                asked,
+                req.temperature,
+                _online_token_limit(req),
+                look_ups=look_ups,
             )
+            answer = asyncio.ensure_future(anext(tokens))
             try:
-                first = await asyncio.wait_for(anext(tokens), _ONLINE_START_SECONDS)
+                if look_ups:
+                    looking = asyncio.ensure_future(look_ups.started.wait())
+                    await asyncio.wait(
+                        {answer, looking},
+                        timeout=_ONLINE_START_SECONDS,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    looking.cancel()
+                    if look_ups.started.is_set() and not answer.done():
+                        if req.spoken:
+                            # Something to hear while he is searching.
+                            yield "Let me check. "
+                        await asyncio.wait({answer}, timeout=_LOOK_UP_SECONDS)
+                first = await asyncio.wait_for(
+                    answer, 0.01 if look_ups else _ONLINE_START_SECONDS
+                )
             except Exception as exc:
                 if not local_model:
                     raise
@@ -1229,8 +1273,11 @@ async def _handle_stream(
                     local_model,
                 )
                 actual_telemetry_engine = "ollama"
+                known = messages
+                if look_ups and look_ups.found:
+                    known = _add_live_facts(messages, "\n\n".join(look_ups.found))
                 async for token in engine.stream(
-                    messages,
+                    known,
                     model=local_model,
                     temperature=req.temperature,
                     max_tokens=req.max_tokens,

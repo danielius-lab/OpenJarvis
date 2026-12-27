@@ -188,6 +188,68 @@ def test_weather_needs_only_a_city(client):
 
 
 @respx.mock
+def test_weather_in_any_city(client):
+    """A named city wins over the saved one, and needs nothing saved at all."""
+
+    def find(request):
+        name = request.url.params["name"]
+        known = {"London": ("United Kingdom", 51.5), "Paris": ("France", 48.9)}
+        if name not in known:
+            return httpx.Response(200, json={})
+        country, latitude = known[name]
+        place = {"name": name, "country": country, "latitude": latitude}
+        return httpx.Response(200, json={"results": [{**place, "longitude": 0}]})
+
+    respx.get("https://geocoding-api.open-meteo.com/v1/search").mock(side_effect=find)
+    forecast = respx.get("https://api.open-meteo.com/v1/forecast").respond(
+        json={
+            "current": {"temperature_2m": 8, "weather_code": 61},
+            "daily": {
+                "time": [],
+                "weather_code": [],
+                "temperature_2m_max": [],
+                "temperature_2m_min": [],
+                "precipitation_probability_max": [],
+            },
+        }
+    )
+    oauth.save_tokens(
+        live.saved_file("weather_place"),
+        {"name": "Vilnius, Lithuania", "latitude": 54.7, "longitude": 25.3},
+    )
+    asked = ["Tell me the weather forecast in London."]
+    assert "Now in London, United Kingdom" in live.live_facts(asked, NOW)
+    assert "51.5" in str(forecast.calls.last.request.url)
+    asked.append("And tomorrow?")
+    assert "Now in London" in live.live_facts(asked, NOW)
+    asked.append("What about Paris France?")
+    assert "Now in Paris" in live.live_facts(asked, NOW)
+    assert "Now in Vilnius" in live.live_facts(["Will it rain today?"], NOW)
+    lost = live.live_facts(["Weather in Qwertyville?"], NOW)
+    assert "No place called Qwertyville was found" in lost
+
+
+@pytest.mark.parametrize(
+    "question, place",
+    [
+        ("What's the weather of Vilnius?", "Vilnius"),
+        ("Weather forecast in London tomorrow", "London"),
+        ("what's the weather in new york today", "new york"),
+        ("London weather", "London"),
+        ("How is the weather in London's center", "London"),
+        ("Will it rain in Los Angeles this week?", "Los Angeles"),
+        ("What's the weather like in the morning?", ""),
+        ("What's the weather for tomorrow?", ""),
+        ("What's the weather forecast for Monday?", ""),
+        ("Jarvis, weather please", ""),
+        ("Do I need an umbrella today?", ""),
+    ],
+)
+def test_place_in(question, place):
+    assert live.place_in([question]) == place
+
+
+@respx.mock
 def test_calendar_facts(client):
     _sign_in(client)
     base = "https://www.googleapis.com/calendar/v3"
@@ -236,8 +298,11 @@ def test_a_failing_app_is_explained(client):
         (["What's on my calendar today?", "And tomorrow?"], ["calendar"]),
         (["What is the weather like"], ["weather"]),
         (["What's the weather like?"], ["weather"]),
+        (["What's on my calendar today?", "Thank you!"], []),
+        (["What's the weather like?", "Tell me a joke"], []),
         (["What is the capital of Spain?"], []),
         (["What is an email?"], []),
+        (["Weather forecast in London"], ["weather"]),
         (["Can you write an email to my boss?"], []),
         ([], []),
     ],
@@ -249,7 +314,7 @@ def test_topics(questions, topics):
 def test_not_connected_is_said(client):
     assert live.live_facts(["Read my emails"], NOW) == ""
     assert "cannot see your Gmail" in live.missing_app(["Read my emails"])
-    assert "city" in live.missing_app(["What's the weather like?"])
+    assert "Which city" in live.missing_app(["What's the weather like?"])
     assert not live.missing_app(["I need to finish my tasks, any tips?"])
     assert live.live_facts(["Tell me a joke"], NOW) == ""
     assert not live.can_answer(["Read my emails"])

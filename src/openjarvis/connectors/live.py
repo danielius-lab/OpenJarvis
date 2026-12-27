@@ -46,7 +46,8 @@ _TOPICS = {
     "tasks": re.compile(r"\b(to-?dos?|to do list|tasks?|reminders?)\b", re.I),
     "github": re.compile(r"\b(github|git hub|pull requests?)\b", re.I),
     "weather": re.compile(
-        r"\b(weather|forecast|rain\w*|umbrella|snow\w*|sunny|temperature"
+        r"\b(weather|forecast|rain\w*|umbrella|snow\w*|sunny"
+        r"|temperature (outside|today|tonight|tomorrow|now|right now|in|is it)"
         r"|(cold|hot|warm) (outside|today|tomorrow))\b",
         re.I,
     ),
@@ -72,6 +73,12 @@ _LOOK_UP = re.compile(
     re.I,
 )
 
+_FOLLOW_UP = re.compile(
+    r"\W*(?:ok(?:ay)?\W+)?(?:and|or|what about|how about|then|also|today|tonight"
+    r"|tomorrow|next|in|on|from (?:who|whom|when))\b",
+    re.I,
+)
+
 
 def topics_for(questions: Sequence[str]) -> List[str]:
     """Which apps the last of *questions* is about.
@@ -84,13 +91,55 @@ def topics_for(questions: Sequence[str]) -> List[str]:
     last = questions[-1]
     if _HELP.match(last):
         return []
-    if _PERSONAL.search(last):
-        found = [name for name, words in _TOPICS.items() if words.search(last)]
-        if found:
-            return found
-    if len(questions) > 1 and len(last.split()) <= 5:
-        return topics_for(questions[-2:-1])
+    found = [name for name, words in _TOPICS.items() if words.search(last)]
+    if not _PERSONAL.search(last):
+        found = [name for name in found if name == "weather"]
+    if found:
+        return found
+    if len(last.split()) <= 6 and _FOLLOW_UP.match(last):
+        return topics_for(questions[:-1])
     return []
+
+
+_NAME = r"[^\W\d_a-z][\w'\u2019.-]*(?:\s+[^\W\d_a-z][\w'\u2019.-]*)*"
+_PLACES = (
+    # "the weather in London", also "in new york" when it is typed quickly
+    re.compile(rf"\b(?:[Ii]n|[Ff]or|[Oo]f|[Aa]t|[Nn]ear)\s+(?:the\s+)?({_NAME})"),
+    re.compile(rf"\b(?:[Ww]eather|[Ff]orecast)\s+({_NAME})"),
+    re.compile(rf"({_NAME})\s+(?:[Ww]eather|[Ff]orecast)\b"),
+    re.compile(rf"^\W*(?:[Aa]nd|[Ww]hat about|[Hh]ow about)\s+({_NAME})"),
+    re.compile(
+        r"\b(?:weather|forecast)\b.*?\b(?:in|of|for|at)\s+(?:the\s+)?([a-z][a-z' -]+)",
+        re.I,
+    ),
+    re.compile(r"^\W*(?:and|what about|how about)\s+(?:in\s+)?([a-z][a-z' -]+)", re.I),
+)
+_NOT_PLACES = re.compile(
+    r"\b(?:today|tonight|tomorrow|now|right|this|next|on|at|like|be|going|please|will"
+    r"|is|are|the|a|an|and|or|in|for|my|me|it|what|what's|how|jarvis|morning|afternoon"
+    r"|evening|night|day|days|week|weeks|weekend|hours?|minutes?|celsius|fahrenheit"
+    r"|degrees|general|later|there|here|outside|weather|forecast|current|monday|tuesday"
+    r"|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june"
+    r"|july|august|september|october|november|december)\b.*",
+    re.I | re.S,
+)
+
+
+def place_in(questions: Sequence[str]) -> str:
+    """The city that a weather question names, or ""."""
+    if not questions:
+        return ""
+    last = questions[-1]
+    for words in _PLACES:
+        for match in words.finditer(last):
+            place = _NOT_PLACES.sub("", match[1])
+            place = re.sub(r"['\u2019]s?$", "", place.strip(" .-")).strip()
+            if len(place) > 1:
+                return place
+    # "And tomorrow?" is still about the city asked for before.
+    if not _TOPICS["weather"].search(last):
+        return place_in(questions[:-1])
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -148,29 +197,35 @@ def weather_place() -> Optional[Dict[str, Any]]:
     return place if place and "latitude" in place else None
 
 
+def find_place(name: str) -> Optional[Dict[str, Any]]:
+    """Look up a city by name."""
+    words = name.split()
+    # "Paris France" is not found as one name, but "Paris" is.
+    for tried in (" ".join(words[:n]) for n in range(len(words), 0, -1)):
+        resp = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": tried, "count": 1},
+            timeout=_TIMEOUT,
+        )
+        resp.raise_for_status()
+        for place in resp.json().get("results") or []:
+            label = ", ".join(v for v in (place.get("name"), place.get("country")) if v)
+            return {
+                "name": label,
+                "latitude": place["latitude"],
+                "longitude": place["longitude"],
+            }
+    return None
+
+
 def save_weather_place(name: str) -> None:
     """Look up the place called *name* and remember it."""
     if not name.strip():
         raise ValueError("Please type a city.")
-    resp = httpx.get(
-        "https://geocoding-api.open-meteo.com/v1/search",
-        params={"name": name.strip(), "count": 1},
-        timeout=_TIMEOUT,
-    )
-    resp.raise_for_status()
-    found = resp.json().get("results") or []
-    if not found:
+    place = find_place(name.replace(",", " "))
+    if place is None:
         raise ValueError("This city was not found. Check the spelling.")
-    place = found[0]
-    label = ", ".join(v for v in (place.get("name"), place.get("country")) if v)
-    oauth.save_tokens(
-        saved_file("weather_place"),
-        {
-            "name": label,
-            "latitude": place["latitude"],
-            "longitude": place["longitude"],
-        },
-    )
+    oauth.save_tokens(saved_file("weather_place"), place)
 
 
 # ---------------------------------------------------------------------------
@@ -402,11 +457,14 @@ _SKIES = {
 }
 
 
-def read_weather(now: datetime) -> List[str]:
-    """Weather now and for the next days, in Celsius (Open-Meteo, no key needed)."""
-    place = weather_place()
+def read_weather(now: datetime, city: str = "") -> List[str]:
+    """Weather in *city*, or in the saved one, now and for the next days.
+
+    In Celsius, from Open-Meteo, which needs no key.
+    """
+    place = find_place(city.replace(",", " ")) if city else weather_place()
     if place is None:
-        raise ValueError("No city chosen")
+        return [f"No place called {city or 'that'} was found. Ask which city is meant."]
     resp = httpx.get(
         "https://api.open-meteo.com/v1/forecast",
         params={
@@ -416,7 +474,7 @@ def read_weather(now: datetime) -> List[str]:
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
             "precipitation_probability_max",
             "timezone": "auto",
-            "forecast_days": 5,
+            "forecast_days": 7,
         },
         timeout=_TIMEOUT,
     )
@@ -462,8 +520,10 @@ def explain(exc: Exception) -> str:
     return "it could not be reached"
 
 
-def _readers(question: str) -> Dict[str, tuple[str, Optional[Callable]]]:
+def _readers(questions: Sequence[str]) -> Dict[str, tuple[str, Optional[Callable]]]:
     """Per topic: the name to show and how to read it, if it is connected."""
+    question = questions[-1]
+    city = place_in(questions)
     google = google_connected()
     mail: Optional[Callable] = None
     if google:
@@ -483,7 +543,10 @@ def _readers(question: str) -> Dict[str, tuple[str, Optional[Callable]]]:
             "GitHub notifications",
             read_github if github().is_connected() else None,
         ),
-        "weather": ("Weather", read_weather if weather_place() else None),
+        "weather": (
+            "Weather",
+            (lambda now: read_weather(now, city)) if city or weather_place() else None,
+        ),
     }
 
 
@@ -492,7 +555,7 @@ def can_answer(questions: Sequence[str]) -> bool:
     topics = topics_for(questions)
     if not topics:
         return False
-    readers = _readers(questions[-1])
+    readers = _readers(questions)
     return any(readers[topic][1] is not None for topic in topics)
 
 
@@ -504,14 +567,14 @@ def missing_app(questions: Sequence[str]) -> str:
     topics = topics_for(questions)
     if not topics or not _LOOK_UP.match(questions[-1]):
         return ""
-    readers = _readers(questions[-1])
+    readers = _readers(questions)
     if any(readers[topic][1] is not None for topic in topics):
         return ""
     name = readers[topics[0]][0]
     if name == "Weather":
         return (
-            "I do not know your city yet. You can set it in Settings, under "
-            "Connected apps, next to Weather."
+            "Which city do you mean? You can also save your own city in Settings, "
+            "under Connected apps."
         )
     if name == "Google Tasks":
         return "I cannot see your to-do list. I can read your calendar and your email."
@@ -526,7 +589,7 @@ def live_facts(questions: Sequence[str], now: datetime) -> str:
     topics = topics_for(questions)
     if not topics:
         return ""
-    readers = _readers(questions[-1])
+    readers = _readers(questions)
     parts = []
     pool = ThreadPoolExecutor(len(topics))
     try:
