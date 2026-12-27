@@ -10,6 +10,8 @@ export interface ChatRequest {
   max_tokens?: number;
   /** False: answer directly, without web search and other server tools. */
   use_tools?: boolean;
+  /** The answer will be read aloud: keep it short, without formatting. */
+  spoken?: boolean;
 }
 
 export async function* streamChat(

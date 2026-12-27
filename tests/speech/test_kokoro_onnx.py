@@ -19,9 +19,14 @@ np = pytest.importorskip("numpy")
 def created(monkeypatch):
     calls = []
 
-    class FakeKokoro:
-        def __init__(self, model, voices):
+    class FakeSessionOptions:
+        def add_session_config_entry(self, key, value):
             pass
+
+    class FakeKokoro:
+        @classmethod
+        def from_session(cls, session, voices):
+            return cls()
 
         def get_voice_style(self, name):
             return np.array([{"bm_daniel": 10.0, "bm_lewis": 20.0}.get(name, 1.0)])
@@ -35,6 +40,14 @@ def created(monkeypatch):
 
     monkeypatch.setitem(
         sys.modules, "kokoro_onnx", types.SimpleNamespace(Kokoro=FakeKokoro)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        types.SimpleNamespace(
+            SessionOptions=FakeSessionOptions,
+            InferenceSession=lambda model, options, providers: object(),
+        ),
     )
     monkeypatch.setitem(sys.modules, "soundfile", types.SimpleNamespace(write=write))
     return calls

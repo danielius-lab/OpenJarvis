@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { followVoice, unfollowVoice } from './voice-level';
 import { synthesizeSpeech, fetchTtsHealth } from './api';
 import { toSpeakableText } from './message-text';
+import { takeSentences } from './sentences';
 import {
   browserVoiceSupported,
   cancelBrowserVoice,
@@ -20,6 +21,13 @@ export type TtsState = 'idle' | 'loading' | 'speaking';
  * replies would then talk over each other, and autoplay would make that the
  * normal case rather than the exception.
  */
+export interface SpokenReply {
+  /** Pass everything written so far; finished sentences are spoken in order. */
+  feed: (text: string) => void;
+  /** The reply is complete: speak whatever is left. */
+  finish: (text: string) => void;
+}
+
 interface TtsStore {
   state: TtsState;
   /** id of the message currently loading or speaking, if any. */
@@ -36,6 +44,8 @@ interface TtsStore {
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
   speak: (id: string, text: string) => Promise<void>;
+  /** Speak a reply while it is still being written, sentence by sentence. */
+  startReply: (id: string) => SpokenReply;
   stop: () => void;
   ensureHealth: () => Promise<void>;
   markAutoSpoken: (id: string) => void;
@@ -85,9 +95,7 @@ export function shouldAutoplayFinishedReply(
     && lastMessage.id !== autoSpokenId;
 }
 
-function teardown(): void {
-  cancelBrowserVoice();
-  unfollowVoice();
+function releaseClip(): void {
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
     // on an empty source and dispatches an `error` event. With the handler
@@ -103,6 +111,12 @@ function teardown(): void {
     URL.revokeObjectURL(objectUrl);
     objectUrl = null;
   }
+}
+
+function teardown(): void {
+  cancelBrowserVoice();
+  unfollowVoice();
+  releaseClip();
   if (controller) {
     controller.abort();
     controller = null;
@@ -204,6 +218,99 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
         errorId: id,
       });
     }
+  },
+
+  startReply: (id: string) => {
+    token += 1;
+    const mine = token;
+    teardown();
+    set({ state: 'loading', speakingId: id, autoSpokenId: id, error: null, errorId: null });
+    const ac = new AbortController();
+    controller = ac;
+
+    const browser = get().usesBrowserVoice;
+    const clips: Array<{ text: string; blob: Promise<Blob | null> }> = [];
+    // One sentence at a time, but ahead of playback, so there are no gaps.
+    let lastBlob: Promise<unknown> = Promise.resolve();
+    let position = 0;
+    let finished = false;
+    let wake: () => void = () => {};
+
+    const add = (text: string, final: boolean) => {
+      if (mine !== token || finished) return;
+      const { sentences, next } = takeSentences(text, position, final);
+      position = next;
+      finished = final;
+      for (const sentence of sentences) {
+        const speakable = toSpeakableText(sentence);
+        if (!/[\p{L}\p{N}]/u.test(speakable)) continue;
+        const blob = browser
+          ? Promise.resolve(null)
+          : lastBlob.then(() => synthesizeSpeech(speakable, {
+              ...serverVoiceOptions(get().serverVoices),
+              signal: ac.signal,
+            }));
+        lastBlob = blob;
+        // Failures are handled when the clip's turn comes.
+        blob.catch(() => {});
+        clips.push({ text: speakable, blob });
+      }
+      wake();
+    };
+
+    const playClip = async (clip: { text: string; blob: Promise<Blob | null> }) => {
+      const blob = await clip.blob;
+      if (mine !== token) return;
+      if (!blob) {
+        const voices = await loadVoices();
+        if (mine !== token) return;
+        await new Promise<void>((resolve, reject) => {
+          playBrowserVoice(clip.text, voices, savedVoicePrefs(), {
+            start: () => set({ state: 'speaking' }),
+            end: resolve,
+            error: (message) => reject(new Error(message)),
+          });
+        });
+        return;
+      }
+      releaseClip();
+      objectUrl = URL.createObjectURL(blob);
+      const el = new Audio(objectUrl);
+      audio = el;
+      followVoice(el, blob);
+      await new Promise<void>((resolve, reject) => {
+        el.onended = () => resolve();
+        el.onerror = () => reject(new Error('Playback failed'));
+        el.play().then(() => {
+          if (mine === token) set({ state: 'speaking' });
+        }, reject);
+      });
+    };
+
+    void (async () => {
+      try {
+        for (let i = 0; mine === token; ) {
+          if (i < clips.length) await playClip(clips[i++]);
+          else if (finished) break;
+          else await new Promise<void>((resolve) => { wake = resolve; });
+        }
+        if (mine !== token) return;
+        teardown();
+        set({ state: 'idle', speakingId: null });
+      } catch (err) {
+        if (mine !== token) return;
+        token += 1;
+        teardown();
+        set({
+          state: 'idle',
+          speakingId: null,
+          error: err instanceof Error ? err.message : 'Speech synthesis failed',
+          errorId: id,
+        });
+      }
+    })();
+
+    return { feed: (text) => add(text, false), finish: (text) => add(text, true) };
   },
 
   stop: () => {
