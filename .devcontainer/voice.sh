@@ -24,14 +24,13 @@ fetch voices-v1.0.bin bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f
 # Kept in our own folder and named in the config: by default Jarvis downloads it
 # while starting, and could then not start at all when that download fails.
 WHISPER="$OPENJARVIS_HOME/voices/whisper-base"
-if [[ ! -s "$WHISPER/model.bin" || ! -s "$WHISPER/config.json" || ! -s "$WHISPER/tokenizer.json" ]]; then
+if [[ ! -d "$WHISPER" ]]; then
     echo "==> Fetching the model that understands speech"
     if timeout 600 "$PYTHON" -c '
 import sys
 from faster_whisper import download_model
 download_model("base", output_dir=sys.argv[1])
 ' "$WHISPER.part"; then
-        rm -rf "$WHISPER"
         mv "$WHISPER.part" "$WHISPER"
     else
         echo "Could not fetch it; the microphone stays off until the next update." >&2

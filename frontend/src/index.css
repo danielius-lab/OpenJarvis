@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./styles/shadcn.css";
-@import "./styles/command-center.css";
 @custom-variant dark (&:is(.dark *));
 
 /*
@@ -70,13 +69,13 @@
   }
 
   .dark {
-    --color-bg: #040a13;
-    --color-bg-secondary: #091524;
-    --color-bg-tertiary: #112338;
-    --color-surface: #091524;
-    --color-sidebar: rgba(4, 12, 23, 0.86);
-    --color-border: rgba(79, 209, 255, 0.2);
-    --color-border-subtle: rgba(79, 209, 255, 0.09);
+    --color-bg: #161c26;
+    --color-bg-secondary: #1e2632;
+    --color-bg-tertiary: #2a3442;
+    --color-surface: #1e2632;
+    --color-sidebar: rgba(27, 34, 45, 0.8);
+    --color-border: rgba(255, 255, 255, 0.14);
+    --color-border-subtle: rgba(255, 255, 255, 0.08);
 
     --color-text: #f5f7fa;
     --color-text-secondary: #b3bcc9;
@@ -100,14 +99,14 @@
     --color-warning: #f5a524;
     --color-error: #ff6b6b;
 
-    --color-code-bg: #071220;
-    --color-input-bg: #0a1829;
+    --color-code-bg: #1a222e;
+    --color-input-bg: #1f2835;
     --color-input-border: rgba(79, 209, 255, 0.26);
 
     --color-user-bubble: rgba(79, 209, 255, 0.2);
     --color-user-bubble-text: #e6f1ff;
     --color-on-accent: #070b11;
-    --color-disabled-bg: #12233a;
+    --color-disabled-bg: #263140;
 
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
     --shadow-md: 0 4px 14px -2px rgb(0 0 0 / 0.5), 0 0 0 1px rgba(79, 209, 255, 0.04);
@@ -118,13 +117,13 @@
 
   @media (prefers-color-scheme: dark) {
     :root:not(.light) {
-      --color-bg: #040a13;
-      --color-bg-secondary: #091524;
-      --color-bg-tertiary: #112338;
-      --color-surface: #091524;
-      --color-sidebar: rgba(4, 12, 23, 0.86);
-      --color-border: rgba(79, 209, 255, 0.2);
-      --color-border-subtle: rgba(79, 209, 255, 0.09);
+      --color-bg: #161c26;
+      --color-bg-secondary: #1e2632;
+      --color-bg-tertiary: #2a3442;
+      --color-surface: #1e2632;
+      --color-sidebar: rgba(27, 34, 45, 0.8);
+      --color-border: rgba(255, 255, 255, 0.14);
+      --color-border-subtle: rgba(255, 255, 255, 0.08);
 
       --color-text: #f5f7fa;
       --color-text-secondary: #b3bcc9;
@@ -148,14 +147,14 @@
       --color-warning: #f5a524;
       --color-error: #ff6b6b;
 
-      --color-code-bg: #071220;
-      --color-input-bg: #0a1829;
+      --color-code-bg: #1a222e;
+      --color-input-bg: #1f2835;
       --color-input-border: rgba(79, 209, 255, 0.26);
 
       --color-user-bubble: rgba(79, 209, 255, 0.2);
       --color-user-bubble-text: #e6f1ff;
       --color-on-accent: #070b11;
-      --color-disabled-bg: #12233a;
+      --color-disabled-bg: #263140;
 
       --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
       --shadow-md: 0 4px 14px -2px rgb(0 0 0 / 0.5), 0 0 0 1px rgba(79, 209, 255, 0.04);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router';
+import { Outlet, useNavigate } from 'react-router';
 import { ApprovalBell } from './ApprovalBell';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
@@ -23,14 +23,9 @@ export function Layout() {
   }, []);
 
   const navigate = useNavigate();
-  // Jarvis's own page is a dark control room in every theme.
-  const controlRoom = useLocation().pathname === '/';
 
   return (
-    <div
-      className={`flex flex-col h-full w-full overflow-hidden relative ${controlRoom ? 'dark' : ''}`}
-      style={{ paddingTop: '3px', background: 'var(--color-bg)', color: 'var(--color-text)' }}
-    >
+    <div className="flex flex-col h-full w-full overflow-hidden relative" style={{ paddingTop: '3px' }}>
       <div className="hud-backdrop" aria-hidden="true" />
       <SystemPulse apiReachable={apiReachable} />
       <ApprovalBell />

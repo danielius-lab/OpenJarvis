@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import json
 import logging
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -999,40 +998,10 @@ async def learning_policy(request: Request):
 speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 
 
-_SPEECH_RETRY_SECONDS = 30.0
-
-
-async def _resolve_speech_backend(request: Request):
-    """Return the speech-to-text backend, looking again if there was none.
-
-    Loading it can fail at start-up for passing reasons, such as an update that
-    is still running. That must not switch the microphone off until a restart.
-    """
-    state = request.app.state
-    backend = getattr(state, "speech_backend", None)
-    config = getattr(state, "config", None)
-    if backend is not None or config is None:
-        return backend
-    now = time.monotonic()
-    if now < getattr(state, "speech_retry_at", 0.0):
-        return None
-    state.speech_retry_at = now + _SPEECH_RETRY_SECONDS
-
-    from openjarvis.speech._discovery import get_speech_backend
-
-    problems: List[str] = []
-    backend = await asyncio.to_thread(get_speech_backend, config, problems)
-    state.speech_backend = backend
-    state.speech_problem = "; ".join(problems) or "No speech backend configured"
-    if backend is None:
-        logger.warning("Speech recognition is not available: %s", state.speech_problem)
-    return backend
-
-
 @speech_router.post("/transcribe")
 async def transcribe_speech(request: Request):
     """Transcribe uploaded audio to text."""
-    backend = await _resolve_speech_backend(request)
+    backend = getattr(request.app.state, "speech_backend", None)
     form = await request.form()
     audio_file = form.get("file")
     if audio_file is None:
@@ -1080,11 +1049,7 @@ async def transcribe_speech(request: Request):
                 )
 
     if backend is None:
-        raise HTTPException(
-            status_code=501,
-            detail="Jarvis cannot hear right now: "
-            + getattr(request.app.state, "speech_problem", "no speech backend"),
-        )
+        raise HTTPException(status_code=501, detail="Speech backend not configured")
 
     try:
         result = await asyncio.to_thread(
@@ -1112,17 +1077,14 @@ async def transcribe_speech(request: Request):
 @speech_router.get("/health")
 async def speech_health(request: Request):
     """Check if a speech backend is available."""
-    backend = await _resolve_speech_backend(request)
+    backend = getattr(request.app.state, "speech_backend", None)
     if backend is None:
         from openjarvis.server.cloud_router import has_groq_key
 
         # Enough on its own, though only for pages that may use it.
         if has_groq_key():
             return {"available": True, "backend": "groq"}
-        reason = getattr(
-            request.app.state, "speech_problem", "No speech backend configured"
-        )
-        return {"available": False, "reason": reason}
+        return {"available": False, "reason": "No speech backend configured"}
     try:
         available = backend.health()
         reason = None

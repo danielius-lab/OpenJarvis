@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { InputArea } from '../components/Chat/InputArea';
 import { JarvisCore } from '../components/Chat/JarvisCore';
-import { CoreSystems, Orbits, StatusStrip, SystemMonitor, TalkBar } from '../components/CommandCenter';
 import { fetchModels } from '../lib/api';
 import { useAppStore } from '../lib/store';
 import { useTalkStore } from '../lib/talk';
@@ -9,13 +8,9 @@ import { prepareReply, useTtsStore } from '../lib/tts';
 import { WAKE_REPLY } from '../lib/wake-line';
 
 const coreSize = () =>
-  Math.round(Math.min(
-    window.innerWidth >= 1280 ? (window.innerWidth - 780) * 0.5 : window.innerWidth * 0.5,
-    window.innerHeight * 0.38,
-    340,
-  ));
+  Math.round(Math.min(window.innerWidth * 0.7, window.innerHeight * 0.6, 460));
 
-/** Jarvis's control room: talk to him here; there are no messages to read. */
+/** Only Jarvis and a voice: no messages, no text box. */
 export function LivePage() {
   const [prepared, setPrepared] = useState(false);
   const [size, setSize] = useState(coreSize);
@@ -76,36 +71,29 @@ export function LivePage() {
   }, []);
 
   return (
-    <div className="cc-page">
-      <StatusStrip ready={awake} />
-      <div className="cc-grid">
-        <CoreSystems voiceReady={voiceReady} micReady={micReady} />
-        <section className="cc-stage" aria-label="Jarvis">
-          <Orbits />
-          <div className="relative z-10">
-            {!awake ? (
-              <div role="status" className="text-sm text-center" style={{ color: 'var(--color-text-secondary)' }}>
-                <p className="cc-heading">Jarvis is waking up...</p>
-                {waited >= 10 && missing && <p className="mt-2 text-xs">Waiting for {missing}.</p>}
-                {waited >= 120 && (
-                  <p className="mt-2 text-xs">
-                    This is taking too long. Refresh the page, or stop and reopen the codespace.
-                  </p>
-                )}
-              </div>
-            ) : (
-              <JarvisCore size={size} thinking={thinking} showLabel={false} />
+    <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden">
+      <div className="relative z-10">
+        {!awake ? (
+          <div role="status" className="text-sm text-center" style={{ color: 'var(--color-text-secondary)' }}>
+            <p>Jarvis is waking up...</p>
+            {waited >= 10 && missing && <p className="mt-2 text-xs">Waiting for {missing}.</p>}
+            {waited >= 120 && (
+              <p className="mt-2 text-xs">
+                This is taking too long. Refresh the page, or stop and reopen the codespace.
+              </p>
             )}
           </div>
-        </section>
-        <SystemMonitor thinking={thinking} />
+        ) : (
+          <JarvisCore size={size} thinking={thinking} />
+        )}
       </div>
-      {awake && <TalkBar thinking={thinking} />}
-      <p className="cc-note">
-        {!awake ? '\u00a0' : selectedModel.startsWith('groq/')
-          ? 'Online: your voice is sent to Groq'
-          : 'Private: your voice stays on this server'}
-      </p>
+      {awake && (
+        <p className="absolute bottom-4 z-10 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+          {selectedModel.startsWith('groq/')
+            ? 'Online: your voice is sent to Groq'
+            : 'Private: your voice stays on this server'}
+        </p>
+      )}
       {/* The chat box runs the conversation; here it only works unseen. */}
       <div hidden>{prepared && <InputArea voiceOnly />}</div>
     </div>

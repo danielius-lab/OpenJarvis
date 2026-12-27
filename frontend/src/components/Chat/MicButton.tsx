@@ -13,7 +13,7 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
 
   const tooltipText =
     reason === 'no-backend'
-        ? 'Jarvis cannot hear yet. He keeps trying.'
+        ? 'Speech backend not configured'
         : reason === 'streaming'
           ? 'Wait for response'
           : state === 'recording'

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from openjarvis.core.config import JarvisConfig
@@ -52,28 +52,11 @@ def _create_backend(
         return None
 
 
-def _healthy(backend: "SpeechBackend", problems: Optional[List[str]]) -> bool:
-    """Whether *backend* works; if not, add the reason to *problems*."""
-    try:
-        if backend.health():
-            return True
-        last_error = getattr(backend, "last_error", None)
-        reason = last_error() if callable(last_error) else None
-    except Exception as exc:
-        reason = str(exc)
-    if problems is not None:
-        problems.append(f"{backend.backend_id}: {reason or 'not available'}")
-    return False
-
-
-def get_speech_backend(
-    config: "JarvisConfig", problems: Optional[List[str]] = None
-) -> Optional["SpeechBackend"]:
+def get_speech_backend(config: "JarvisConfig") -> Optional["SpeechBackend"]:
     """Resolve the speech backend from config.
 
     If ``config.speech.backend`` is ``"auto"``, tries backends in
-    priority order and returns the first healthy one. Reasons why a backend
-    could not be used are added to *problems*.
+    priority order and returns the first healthy one.
     """
     # Trigger registration of built-in backends
     import openjarvis.speech  # noqa: F401
@@ -84,14 +67,20 @@ def get_speech_backend(
         backend = _create_backend(backend_key, config)
         if backend is None:
             return None
-        return backend if _healthy(backend, problems) else None
+        try:
+            return backend if backend.health() else None
+        except Exception:
+            return None
 
     # Auto-discovery: try each in priority order
     for key in DISCOVERY_ORDER:
         backend = _create_backend(key, config)
         if backend is None:
             continue
-        if _healthy(backend, problems):
-            return backend
+        try:
+            if backend.health():
+                return backend
+        except Exception:
+            continue
 
     return None
