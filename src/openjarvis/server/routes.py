@@ -1631,6 +1631,21 @@ async def server_info(request: Request):
     }
 
 
+@router.get("/v1/system/stats")
+def system_stats():
+    """How busy the machine Jarvis runs on is, in percent."""
+    import psutil
+
+    from openjarvis.core.config import DEFAULT_CONFIG_DIR
+
+    folder = DEFAULT_CONFIG_DIR if DEFAULT_CONFIG_DIR.exists() else "/"
+    return {
+        "cpu": psutil.cpu_percent(interval=0.1),
+        "memory": psutil.virtual_memory().percent,
+        "disk": psutil.disk_usage(str(folder)).percent,
+    }
+
+
 @router.get("/health")
 def health(request: Request):
     """Health check endpoint.

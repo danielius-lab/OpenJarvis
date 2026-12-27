@@ -3,7 +3,7 @@ import { useTtsStore } from '../../lib/tts';
 import { getMicLevel, useTalkStore } from '../../lib/talk';
 import { getVoiceLevel } from '../../lib/voice-level';
 
-type Mode = 'idle' | 'listening' | 'thinking' | 'speaking';
+export type Mode = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 const LABELS: Record<Mode, string> = {
   idle: 'Tap to talk',
@@ -34,19 +34,35 @@ const HEXES = (() => {
   return paths.join('');
 })();
 
-/** Jarvis himself: glows at rest, spins while thinking, vibrates as he speaks. */
-export function JarvisCore({ size, thinking }: { size: number; thinking: boolean }) {
+/** What Jarvis is doing, and what a tap on him does now. */
+export function useJarvis(thinking: boolean) {
   const ttsState = useTtsStore((s) => s.state);
   const talkState = useTalkStore((s) => s.state);
   const live = useTalkStore((s) => s.live);
   const toggleTalk = useTalkStore((s) => s.toggle);
   const interrupt = useTalkStore((s) => s.interrupt);
-  const ref = useRef<HTMLButtonElement>(null);
 
   const mode: Mode = ttsState === 'speaking' ? 'speaking'
     : talkState === 'recording' ? 'listening'
     : thinking || talkState === 'transcribing' || ttsState === 'loading' ? 'thinking'
     : 'idle';
+  const busy = mode === 'speaking' || (mode === 'thinking' && live);
+  return {
+    mode,
+    label: mode === 'idle' && !toggleTalk ? 'Jarvis' : LABELS[mode],
+    canTap: busy || (toggleTalk !== null && mode !== 'thinking'),
+    tap: () => (busy ? interrupt?.() : toggleTalk?.()),
+  };
+}
+
+/** Jarvis himself: glows at rest, spins while thinking, vibrates as he speaks. */
+export function JarvisCore({ size, thinking, showLabel = true }: {
+  size: number;
+  thinking: boolean;
+  showLabel?: boolean;
+}) {
+  const { mode, label, canTap, tap } = useJarvis(thinking);
+  const ref = useRef<HTMLButtonElement>(null);
 
   // Written straight to the element: re-rendering on every frame would be slow.
   useEffect(() => {
@@ -70,10 +86,6 @@ export function JarvisCore({ size, thinking }: { size: number; thinking: boolean
     };
   }, [mode, size]);
 
-  const busy = mode === 'speaking' || (mode === 'thinking' && live);
-  const canTap = busy || (toggleTalk !== null && mode !== 'thinking');
-  const label = mode === 'idle' && !toggleTalk ? 'Jarvis' : LABELS[mode];
-
   return (
     <div className="flex flex-col items-center gap-2">
       <button
@@ -82,7 +94,7 @@ export function JarvisCore({ size, thinking }: { size: number; thinking: boolean
         className="jarvis-core"
         data-mode={mode}
         disabled={!canTap}
-        onClick={() => (busy ? interrupt?.() : toggleTalk?.())}
+        onClick={tap}
         aria-label={label}
         style={{ width: size, height: size }}
       >
@@ -115,7 +127,9 @@ export function JarvisCore({ size, thinking }: { size: number; thinking: boolean
           </g>
         </svg>
       </button>
-      <span className="text-xs" role="status" style={{ color: 'var(--color-text-secondary)' }}>{label}</span>
+      {showLabel && (
+        <span className="text-xs" role="status" style={{ color: 'var(--color-text-secondary)' }}>{label}</span>
+      )}
     </div>
   );
 }
