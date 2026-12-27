@@ -88,6 +88,17 @@ function loadConversations(): ConversationStore {
   }
 }
 
+/** Survives a refresh, so that a private choice does not turn into an online one. */
+const CHOSEN_MODEL_KEY = 'openjarvis-chosen-model';
+
+function chosenModel(): string {
+  try {
+    return sessionStorage.getItem(CHOSEN_MODEL_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 function saveConversations(store: ConversationStore): void {
   localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(store));
 }
@@ -513,7 +524,9 @@ export const useAppStore = create<AppState>((set, get) => {
         // embedder and every chat failed with HTTP 400 "does not support
         // chat". Prefer a real chat model for selection / fallback.
         const chatModels = models.filter((m) => !isEmbedOnlyModel(m.id));
+        const chosen = chosenModel();
         const preferred =
+          (chatModels.some((m) => m.id === chosen) && chosen) ||
           (state.settings.defaultModel &&
             chatModels.some((m) => m.id === state.settings.defaultModel) &&
             state.settings.defaultModel) ||
@@ -538,7 +551,14 @@ export const useAppStore = create<AppState>((set, get) => {
         return { models };
       }),
     setModelsLoading: (loading: boolean) => set({ modelsLoading: loading }),
-    setSelectedModel: (model: string) => set({ selectedModel: model }),
+    setSelectedModel: (model: string) => {
+      try {
+        sessionStorage.setItem(CHOSEN_MODEL_KEY, model);
+      } catch {
+        // Only this page remembers it then.
+      }
+      set({ selectedModel: model });
+    },
     setServerInfo: (info: ServerInfo | null) => set({ serverInfo: info }),
     setSavings: (data: SavingsData | null) => set({ savings: data }),
     incrementSavings: (usage: TokenUsage) => {

@@ -28,19 +28,39 @@ export const setMicLevel = (level: number) => {
 };
 
 const SPEECH_LEVEL = 0.12;
-const PAUSE_MS = 800;
+const PAUSE_MS = 650;
+const QUIET_MS = 250;
 const NO_SPEECH_MS = 30000;
 const MAX_MS = 45000;
 
 /**
  * Decide when someone has finished talking: a pause after speech, nothing said
  * at all, or the time limit. Feed it loudness; it answers once with a verdict.
+ * Before that, `quiet` marks the start of a pause, so work on the words can
+ * begin, and `resumed` means there was more to hear after all.
  */
 export function createPauseDetector(start: number) {
   let heardAt: number | null = null;
-  return (level: number, now: number): 'done' | 'silent' | null => {
-    if (level >= SPEECH_LEVEL) heardAt = now;
+  let quiet = false;
+  let intact = false;
+  return (level: number, now: number): 'done' | 'silent' | 'quiet' | 'resumed' | null => {
+    if (level >= SPEECH_LEVEL) {
+      heardAt = now;
+      quiet = false;
+    }
+    // Half as loud: the soft end of a word counts here, though it is too quiet
+    // to keep the microphone open.
+    if (intact && level >= SPEECH_LEVEL / 2) {
+      intact = false;
+      return 'resumed';
+    }
     if (heardAt === null) return now - start >= NO_SPEECH_MS ? 'silent' : null;
-    return now - heardAt >= PAUSE_MS || now - start >= MAX_MS ? 'done' : null;
+    if (now - heardAt >= PAUSE_MS || now - start >= MAX_MS) return 'done';
+    if (!quiet && now - heardAt >= QUIET_MS) {
+      quiet = true;
+      intact = true;
+      return 'quiet';
+    }
+    return null;
   };
 }

@@ -6,7 +6,7 @@ vi.mock('./api', () => ({
 }));
 
 import { synthesizeSpeech, fetchTtsHealth } from './api';
-import { useTtsStore, __resetTtsForTests, shouldAutoplayFinishedReply } from './tts';
+import { prepareReply, useTtsStore, __resetTtsForTests, shouldAutoplayFinishedReply } from './tts';
 
 const synth = vi.mocked(synthesizeSpeech);
 const health = vi.mocked(fetchTtsHealth);
@@ -316,6 +316,18 @@ describe('startReply', () => {
     latest().onended?.();
     await flush();
     expect(useTtsStore.getState().state).toBe('idle');
+  });
+
+  it('uses clips prepared in advance, and makes a failed one again', async () => {
+    useTtsStore.setState({ available: true });
+    synth.mockRejectedValueOnce(new Error('busy')).mockImplementation(async () => new Blob(['wav']));
+    await prepareReply('Welcome home, sir. What now?');
+    expect(synth).toHaveBeenCalledTimes(2);
+    useTtsStore.getState().startReply('m1').finish('Welcome home, sir. What now?');
+    await flush();
+    expect(synth.mock.calls.map((c) => c[0])).toEqual([
+      'Welcome home, sir.', 'What now?', 'Welcome home, sir.',
+    ]);
   });
 
   it('says nothing more after stop()', async () => {

@@ -1,21 +1,17 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
-import { X } from 'lucide-react';
 import { InputArea } from '../components/Chat/InputArea';
 import { JarvisCore } from '../components/Chat/JarvisCore';
 import { fetchModels } from '../lib/api';
 import { useAppStore } from '../lib/store';
 import { useTalkStore } from '../lib/talk';
-import { useTtsStore } from '../lib/tts';
+import { prepareReply, useTtsStore } from '../lib/tts';
+import { WAKE_REPLY } from '../lib/wake-line';
 
 const coreSize = () =>
   Math.round(Math.min(window.innerWidth * 0.7, window.innerHeight * 0.6, 460));
 
 /** Only Jarvis and a voice: no messages, no text box. */
 export function LivePage() {
-  const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const wantedModel = params.get('model');
   const [prepared, setPrepared] = useState(false);
   const [size, setSize] = useState(coreSize);
   const selectedModel = useAppStore((s) => s.selectedModel);
@@ -26,18 +22,11 @@ export function LivePage() {
   const voiceReady = useTtsStore((s) => s.available === true && !(patient && s.usesBrowserVoice));
   const micReady = useTalkStore((s) => s.toggle !== null);
 
-  // Start a new conversation, always spoken. Not saved, so the chat page keeps
-  // its own settings.
+  // Start a new conversation. A chat still being answered goes on by itself.
   useEffect(() => {
-    useAppStore.setState((s) => ({
-      activeId: null,
-      messages: [],
-      deepResearch: false,
-      selectedModel: wantedModel || s.selectedModel,
-      settings: { ...s.settings, speechEnabled: true, voiceOutputEnabled: true, voiceAutoplay: true },
-    }));
+    useAppStore.setState({ activeId: null, messages: [] });
     setPrepared(true);
-  }, [wantedModel]);
+  }, []);
 
   // He may still be starting: ask again until his mind and voice are there.
   const waking = !selectedModel || !voiceReady;
@@ -45,6 +34,9 @@ export function LivePage() {
   useEffect(() => {
     if (!waking && micReady) setAwake(true);
   }, [waking, micReady]);
+  useEffect(() => {
+    if (awake) void prepareReply(WAKE_REPLY);
+  }, [awake]);
   useEffect(() => {
     if (!waking) return;
     const check = () => {
@@ -66,21 +58,8 @@ export function LivePage() {
     return () => window.removeEventListener('resize', resize);
   }, []);
 
-  const close = () => (window.opener ? window.close() : navigate('/'));
-
   return (
     <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden">
-      <div className="hud-backdrop" aria-hidden="true" />
-      <button
-        type="button"
-        onClick={close}
-        className="absolute right-3 top-3 z-10 p-2 rounded-lg cursor-pointer"
-        style={{ color: 'var(--color-text-tertiary)' }}
-        aria-label="Close"
-        title="Close"
-      >
-        <X size={18} />
-      </button>
       <div className="relative z-10">
         {!awake ? (
           <p role="status" className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
@@ -98,7 +77,7 @@ export function LivePage() {
         </p>
       )}
       {/* The chat box runs the conversation; here it only works unseen. */}
-      <div hidden>{prepared && <InputArea />}</div>
+      <div hidden>{prepared && <InputArea voiceOnly />}</div>
     </div>
   );
 }
