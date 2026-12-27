@@ -1,3 +1,4 @@
+import { withoutBadAddress } from './server-address';
 import { DEFAULT_VOICE_PREFS } from './browser-voice';
 import { create } from 'zustand';
 import type {
@@ -148,7 +149,10 @@ function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const saved: Settings = { ...defaults, ...JSON.parse(raw) };
+    const settings = withoutBadAddress(saved);
+    if (settings !== saved) saveSettings(settings);
+    return settings;
   } catch {
     return defaults;
   }

@@ -1,6 +1,7 @@
 import type { ModelInfo, SavingsData, ServerInfo } from '../types';
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './supabase';
 import { serializeToolCallArguments } from './tool-call';
+import { isServerAddress } from './server-address';
 import { timeZoneHeaders } from './timezone';
 
 // ---------------------------------------------------------------------------
@@ -63,7 +64,7 @@ const getSettingsApiUrl = (): string => {
     const raw = localStorage.getItem('openjarvis-settings');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed.apiUrl) return parsed.apiUrl.replace(/\/+$/, '');
+      if (isServerAddress(parsed.apiUrl)) return parsed.apiUrl.trim().replace(/\/+$/, '');
     }
   } catch {}
   return '';
@@ -303,6 +304,25 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
   const res = await apiFetch(`/v1/info`);
   if (!res.ok) throw new Error(`Failed to fetch server info: ${res.status}`);
   return res.json();
+}
+
+/** Why the server cannot be used, in plain words; null when it answers well. */
+export async function findServerProblem(): Promise<string | null> {
+  const base = getBase();
+  const where = base ? `The server address in Settings (${base})` : 'The server';
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), 8000);
+  try {
+    const res = await apiFetch('/v1/info', { cache: 'no-store', signal: limit.signal });
+    if (!res.ok) return `${where} answers with error ${res.status}`;
+    await res.json();
+    return null;
+  } catch (err) {
+    if (err instanceof SyntaxError) return `${where} sends something unexpected`;
+    return `${where} does not answer`;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface SystemStats {

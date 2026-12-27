@@ -558,7 +558,9 @@ export function SettingsPage() {
             </SettingRow>
             <SettingRow label="API URL" description="Set if backend runs on a different port or host">
               <input
-                type="text"
+                type="url"
+                name="jarvis-server-address"
+                autoComplete="off"
                 value={settings.apiUrl}
                 onChange={(e) => { updateSettings({ apiUrl: e.target.value }); showSaved(); }}
                 placeholder="http://localhost:8000"
@@ -576,7 +578,8 @@ export function SettingsPage() {
                 value={settings.apiKey}
                 onChange={(e) => { updateSettings({ apiKey: e.target.value }); showSaved(); }}
                 placeholder="OPENJARVIS_API_KEY"
-                autoComplete="off"
+                name="jarvis-server-key"
+                autoComplete="new-password"
                 className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
                 style={{
                   background: 'var(--color-bg-secondary)',
