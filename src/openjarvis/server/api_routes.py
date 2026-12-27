@@ -1026,6 +1026,31 @@ async def transcribe_speech(request: Request):
     filename = getattr(audio_file, "filename", "audio.wav")
     ext = filename.rsplit(".", 1)[-1] if "." in filename else "wav"
 
+    # Recordings only leave this machine when the page asks for it.
+    if form.get("online") == "true":
+        from openjarvis.server.cloud_router import has_groq_key, transcribe_groq
+
+        if has_groq_key():
+            try:
+                heard = await transcribe_groq(
+                    audio_bytes,
+                    f"recording.{ext}",
+                    language=language or None,
+                    hint=hotwords,
+                )
+                return {
+                    "text": heard.text,
+                    "language": heard.language,
+                    "confidence": heard.confidence,
+                    "duration_seconds": heard.duration_seconds,
+                }
+            except Exception as exc:
+                logger.warning(
+                    "Groq could not transcribe (%s: %s); doing it locally",
+                    type(exc).__name__,
+                    exc,
+                )
+
     try:
         result = await asyncio.to_thread(
             backend.transcribe,

@@ -395,7 +395,8 @@ export interface SpeechHealth {
 export async function transcribeAudio(
   audioBlob: Blob,
   filename = 'recording.webm',
-  opts: { hotwords?: string; language?: string } = {},
+  /** `online` sends the recording to Groq, if the server has a key for it. */
+  opts: { hotwords?: string; language?: string; online?: boolean } = {},
 ): Promise<TranscriptionResult> {
   if (isTauri()) {
     try {
@@ -416,6 +417,7 @@ export async function transcribeAudio(
   formData.append('file', audioBlob, filename);
   if (opts.hotwords) formData.append('hotwords', opts.hotwords);
   if (opts.language) formData.append('language', opts.language);
+  if (opts.online) formData.append('online', 'true');
   const res = await apiFetch(`/v1/speech/transcribe`, {
     method: 'POST',
     body: formData,

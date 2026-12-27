@@ -417,3 +417,64 @@ def test_voice_id_not_reused_across_backends(mock_tts_backend):
 
     # Backend is mock_tts, not the configured kokoro, so bm_george must not leak.
     assert mock_tts_backend.synthesize.call_args.kwargs["voice_id"] != "bm_george"
+
+
+def _groq(monkeypatch, handler):
+    import httpx
+
+    from openjarvis.server import cloud_router
+
+    real = httpx.AsyncClient
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(
+        cloud_router.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+
+
+def _transcribe(client, **data):
+    response = client.post(
+        "/v1/speech/transcribe",
+        files={"file": ("recording.webm", b"sound", "audio/webm")},
+        data={"language": "en", "hotwords": "Hey Jarvis.", **data},
+    )
+    assert response.status_code == 200
+    return response.json()["text"]
+
+
+def test_online_hearing_uses_groq_and_skips_noise(
+    client, mock_speech_backend, monkeypatch
+):
+    import httpx
+
+    sent = []
+
+    def handler(request):
+        sent.append(request.read())
+        segments = [
+            {"text": " Hello Jarvis.", "no_speech_prob": 0.01},
+            {"text": " Thank you.", "no_speech_prob": 0.9},
+        ]
+        return httpx.Response(200, json={"text": "x", "segments": segments})
+
+    _groq(monkeypatch, handler)
+    assert _transcribe(client, online="true") == "Hello Jarvis."
+    for part in (b"whisper-large-v3", b"recording.webm", b"sound", b"Hey Jarvis."):
+        assert part in sent[0]
+    mock_speech_backend.transcribe.assert_not_called()
+
+
+def test_recording_stays_local_unless_asked(client, monkeypatch):
+    def handler(request):
+        raise AssertionError("must not leave this machine")
+
+    _groq(monkeypatch, handler)
+    assert _transcribe(client) == "Hello world"
+
+
+def test_local_hearing_takes_over_when_groq_fails(client, monkeypatch):
+    import httpx
+
+    _groq(monkeypatch, lambda request: httpx.Response(429))
+    assert _transcribe(client, online="true") == "Hello world"

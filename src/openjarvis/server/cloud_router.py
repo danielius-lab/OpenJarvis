@@ -17,6 +17,7 @@ import httpx
 from openjarvis.core.ollama_host import ollama_host_from_env
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message
+from openjarvis.speech._stubs import TranscriptionResult
 
 # ---------------------------------------------------------------------------
 # Key / provider detection
@@ -36,6 +37,7 @@ _GROQ_PREFIX = "groq/"
 
 # Offered in the chat page as soon as GROQ_API_KEY is set.
 GROQ_MODEL = "groq/openai/gpt-oss-120b"
+_GROQ_HEARING_MODEL = "whisper-large-v3"
 
 # HuggingFace orgs that host local-only quantised models — never route to cloud.
 _LOCAL_HF_ORGS = (
@@ -383,6 +385,42 @@ async def list_local_models() -> list[str]:
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
+
+
+async def transcribe_groq(
+    audio: bytes,
+    filename: str,
+    *,
+    language: str | None = None,
+    hint: str = "",
+) -> TranscriptionResult:
+    """Turn speech into text with Groq; raises when it cannot answer."""
+    data = {"model": _GROQ_HEARING_MODEL, "response_format": "verbose_json"}
+    if language:
+        data["language"] = language
+    if hint:
+        data["prompt"] = hint
+    async with httpx.AsyncClient(timeout=8) as client:
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {_load_keys().get('GROQ_API_KEY', '')}"},
+            data=data,
+            files={"file": (filename, audio)},
+        )
+        resp.raise_for_status()
+    body = resp.json()
+    segments = body.get("segments")
+    text = body.get("text") or ""
+    if segments:
+        # Whisper invents words for background noise; it also says so.
+        text = "".join(
+            s.get("text", "") for s in segments if s.get("no_speech_prob", 0) < 0.6
+        )
+    return TranscriptionResult(
+        text=text.strip(),
+        language=language or body.get("language"),
+        duration_seconds=float(body.get("duration") or 0),
+    )
 
 
 async def stream_cloud(
