@@ -169,6 +169,16 @@
 .cc-talk-title { display: flex; align-items: center; gap: 6px; font-size: 17px; font-weight: 600; color: var(--color-accent); }
 .cc-wave { display: flex; align-items: center; gap: 2px; height: 26px; overflow: hidden; }
 .cc-wave i { width: 2px; height: 100%; background: var(--color-accent); transform: scaleY(calc(0.08 + var(--h) * (0.14 + var(--level) * 0.78))); }
+.cc-fix {
+  margin-top: 12px;
+  padding: 7px 16px;
+  border: 1px solid var(--color-accent);
+  border-radius: 9999px;
+  font-size: 13px;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+.cc-fix:hover { background: var(--color-accent-subtle); }
 .cc-note { flex: none; text-align: center; font-size: 12px; color: var(--color-text-tertiary); }
 
 @media (prefers-reduced-motion: reduce) {

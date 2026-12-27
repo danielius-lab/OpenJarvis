@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { InputArea } from '../components/Chat/InputArea';
 import { JarvisCore } from '../components/Chat/JarvisCore';
 import { CoreSystems, Orbits, StatusStrip, SystemMonitor, TalkBar } from '../components/CommandCenter';
-import { fetchModels } from '../lib/api';
+import { fetchModels, findServerProblem, getBase } from '../lib/api';
 import { useAppStore } from '../lib/store';
 import { useTalkStore } from '../lib/talk';
 import { prepareReply, useTtsStore } from '../lib/tts';
@@ -39,6 +39,21 @@ export function LivePage() {
   useEffect(() => {
     if (!waking && micReady) setAwake(true);
   }, [waking, micReady]);
+  // Nothing works without the server, so name that problem first.
+  const [serverProblem, setServerProblem] = useState<string | null>(null);
+  useEffect(() => {
+    if (awake) return;
+    let stopped = false;
+    const check = () => {
+      void findServerProblem().then((problem) => { if (!stopped) setServerProblem(problem); });
+    };
+    check();
+    const timer = setInterval(check, 10_000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [awake]);
   // Say what is missing once waiting takes longer than usual.
   const [waited, setWaited] = useState(0);
   useEffect(() => {
@@ -86,7 +101,23 @@ export function LivePage() {
             {!awake ? (
               <div role="status" className="text-sm text-center" style={{ color: 'var(--color-text-secondary)' }}>
                 <p className="cc-heading">Jarvis is waking up...</p>
-                {waited >= 10 && missing && <p className="mt-2 text-xs">Waiting for {missing}.</p>}
+                {serverProblem ? (
+                  <p className="mt-2 text-xs max-w-xs mx-auto">{serverProblem}.</p>
+                ) : waited >= 10 && missing && (
+                  <p className="mt-2 text-xs">Waiting for {missing}.</p>
+                )}
+                {serverProblem && getBase() && (
+                  <button
+                    type="button"
+                    className="cc-fix"
+                    onClick={() => {
+                      useAppStore.getState().updateSettings({ apiUrl: '', apiKey: '' });
+                      window.location.reload();
+                    }}
+                  >
+                    Use this page's own server
+                  </button>
+                )}
                 {waited >= 120 && (
                   <p className="mt-2 text-xs">
                     This is taking too long. Refresh the page, or stop and reopen the codespace.

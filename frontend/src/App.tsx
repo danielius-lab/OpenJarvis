@@ -82,8 +82,20 @@ export default function App() {
   // Fetch server info
   useEffect(() => {
     if (!setupDone) return;
-    fetchServerInfo().then(setServerInfo).catch(() => {});
-  }, [setupDone, setServerInfo]);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The server may still be starting, so ask until it answers.
+    const ask = () => {
+      fetchServerInfo()
+        .then((info) => { if (!cancelled) setServerInfo(info); })
+        .catch(() => { if (!cancelled) timer = setTimeout(ask, 5000); });
+    };
+    ask();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [setupDone, setServerInfo, settings.apiUrl]);
 
   // Poll savings and optionally share to Supabase
   useEffect(() => {
