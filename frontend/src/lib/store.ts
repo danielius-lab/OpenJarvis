@@ -35,7 +35,7 @@ export interface AgentEvent {
 
 // ── localStorage persistence ──────────────────────────────────────────
 
-const CONVERSATIONS_KEY = 'openjarvis-conversations';
+export const CONVERSATIONS_KEY = 'openjarvis-conversations';
 const SETTINGS_KEY = 'openjarvis-settings';
 const OPTIN_KEY = 'openjarvis-optin';
 const OPTIN_NAME_KEY = 'openjarvis-display-name';
@@ -194,6 +194,8 @@ interface AppState {
 
   // Actions: conversations
   loadConversations: () => void;
+  /** Reread the list without changing which conversation is open. */
+  refreshConversations: () => void;
   importOverlayConversation: () => Promise<void>;
   createConversation: (model?: string) => string;
   selectConversation: (id: string) => void;
@@ -321,6 +323,14 @@ export const useAppStore = create<AppState>((set, get) => {
           (a, b) => b.updatedAt - a.updatedAt,
         ),
         activeId: store.activeId,
+      });
+    },
+
+    refreshConversations: () => {
+      set({
+        conversations: Object.values(loadConversations().conversations).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
       });
     },
 

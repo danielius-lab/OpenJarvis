@@ -58,12 +58,19 @@ export function useSpeech() {
   // Leaving the page must not leave the microphone on.
   useEffect(() => releaseMicrophone, [releaseMicrophone]);
 
-  // Check if speech backend is available on mount
+  // Check if speech backend is available on mount,
+  // and again until it is: the server may still be starting.
   useEffect(() => {
-    fetchSpeechHealth()
-      .then((health) => setAvailable(health.available))
-      .catch(() => setAvailable(false));
-  }, []);
+    if (available) return;
+    const check = () => {
+      fetchSpeechHealth()
+        .then((health) => setAvailable(health.available))
+        .catch(() => {});
+    };
+    check();
+    const timer = setInterval(check, 5000);
+    return () => clearInterval(timer);
+  }, [available]);
 
   const startRecording = useCallback(async (
     onEnd: (verdict: 'done' | 'silent') => void,

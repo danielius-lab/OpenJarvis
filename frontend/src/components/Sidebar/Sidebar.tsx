@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router';
 import {
+  AudioLines,
   MessageSquare,
   Plus,
   BarChart3,
@@ -19,6 +20,7 @@ import {
   Database,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
+import { liveUrl, openLiveWindow } from '../../lib/live-window';
 import { useAppStore } from '../../lib/store';
 
 export function Sidebar() {
@@ -166,6 +168,18 @@ export function Sidebar() {
                 ⌘K
               </kbd>
             )}
+          </button>
+
+          <button
+            onClick={() => {
+              if (!openLiveWindow()) navigate(liveUrl(selectedModel));
+            }}
+            className="mx-3 mb-2 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium cursor-pointer"
+            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+            title="Open Jarvis in his own window, voice only"
+          >
+            <AudioLines size={16} />
+            Talk live
           </button>
 
           {/* Search */}
