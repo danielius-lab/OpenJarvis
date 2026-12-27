@@ -457,8 +457,11 @@ export function InputArea() {
       }
       }
     } catch (err: any) {
-      reply?.finish(accumulatedContent);
-      if (err.name === 'AbortError') {
+      const aborted = err.name === 'AbortError';
+      // Nobody reads the screen during a conversation, so say that it failed.
+      const failed = spoken && !aborted && !accumulatedContent;
+      reply?.finish(failed ? 'Sorry, something went wrong. Please try again.' : accumulatedContent);
+      if (aborted) {
         // User cancelled or model switch — keep whatever was accumulated
         if (!accumulatedContent) accumulatedContent = '(Generation stopped)';
       } else {
