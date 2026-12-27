@@ -2214,3 +2214,10 @@ def test_spoken_requests_only_include_the_clock_when_asked():
 
     assert "Sunday 2026-12-27. Be nice." in prompt("Tell me a joke")
     assert "2026-12-27 00:26" in prompt("What time is it?")
+
+
+def test_system_stats_are_percentages():
+    client = TestClient(create_app(_make_engine(), "test-model"))
+    stats = client.get("/v1/system/stats").json()
+    assert set(stats) == {"cpu", "memory", "disk"}
+    assert all(0 <= value <= 100 for value in stats.values())

@@ -305,6 +305,18 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
   return res.json();
 }
 
+export interface SystemStats {
+  cpu: number;
+  memory: number;
+  disk: number;
+}
+
+export async function fetchSystemStats(): Promise<SystemStats> {
+  const res = await apiFetch(`/v1/system/stats`);
+  if (!res.ok) throw new Error(`Failed to fetch system stats: ${res.status}`);
+  return res.json();
+}
+
 export async function checkHealth(): Promise<boolean> {
   if (isTauri()) {
     try {
