@@ -31,6 +31,8 @@ class ChatCompletionRequest(BaseModel):
     # False skips the server's own agent and its tools: the model answers
     # directly, which is much faster on a CPU.
     use_tools: bool = True
+    # True when the answer is read aloud: asks for short, plain speech.
+    spoken: bool = False
 
 
 # ---------------------------------------------------------------------------

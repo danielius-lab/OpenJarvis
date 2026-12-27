@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import uuid
 import weakref
@@ -58,6 +59,37 @@ def _to_messages(chat_messages) -> list[Message]:
             )
         )
     return messages
+
+
+_SPOKEN_STYLE = (
+    "You are speaking out loud with the user in a live conversation. Reply like a "
+    "calm, polite, quick-witted butler, in one or two short sentences, the first "
+    "one only a few words long. Use plain "
+    "words only: no lists, no formatting, no emoji. Always answer in English, "
+    "because your voice only speaks English."
+)
+
+
+_CLOCK = re.compile(r"(current local time is \w+ \d{4}-\d{2}-\d{2}) \d{2}:\d{2}")
+_ASKS_TIME = re.compile(r"\b(time|clock|hours?|minutes?|late|early|now)\b", re.I)
+
+
+def _add_spoken_style(messages: list[Message]) -> list[Message]:
+    """Ask for a short, speakable answer in the leading system message.
+
+    The clock is left out unless the question is about time: it changes every
+    minute, and any change makes a local model read the whole prompt again.
+    """
+    if messages and messages[0].role == Role.SYSTEM:
+        first = messages[0]
+        text = first.text
+        if not _ASKS_TIME.search(messages[-1].text):
+            text = _CLOCK.sub(r"\1", text)
+        return [
+            replace(first, content=f"{text}\n\n{_SPOKEN_STYLE}"),
+            *messages[1:],
+        ]
+    return [Message(role=Role.SYSTEM, content=_SPOKEN_STYLE), *messages]
 
 
 def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message]:
@@ -1043,6 +1075,8 @@ async def _handle_stream(
 
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
+    if req.spoken:
+        messages = _add_spoken_style(messages)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
     # Last user message — recorded as the trace query.

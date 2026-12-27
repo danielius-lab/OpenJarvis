@@ -2183,3 +2183,34 @@ class TestConfiguredModelOrdering:
         returned = [m["id"] for m in resp.json()["data"]]
         assert "not-installed" not in returned
         assert returned == self._MODELS
+
+
+def test_spoken_requests_ask_for_short_speech():
+    from openjarvis.core.types import Message, Role
+    from openjarvis.server.routes import _SPOKEN_STYLE, _add_spoken_style
+
+    user = Message(role=Role.USER, content="Hi")
+    system = Message(role=Role.SYSTEM, content="You are Jarvis.")
+    assert [m.text for m in _add_spoken_style([system, user])] == [
+        f"You are Jarvis.\n\n{_SPOKEN_STYLE}",
+        "Hi",
+    ]
+    assert [m.text for m in _add_spoken_style([user])] == [_SPOKEN_STYLE, "Hi"]
+
+
+def test_spoken_requests_only_include_the_clock_when_asked():
+    from openjarvis.core.types import Message, Role
+    from openjarvis.server.routes import _add_spoken_style
+
+    system = Message(
+        role=Role.SYSTEM,
+        content="Their current local time is Sunday 2026-12-27 00:26. Be nice.",
+    )
+
+    def prompt(question):
+        return _add_spoken_style([system, Message(role=Role.USER, content=question)])[
+            0
+        ].text
+
+    assert "Sunday 2026-12-27. Be nice." in prompt("Tell me a joke")
+    assert "2026-12-27 00:26" in prompt("What time is it?")

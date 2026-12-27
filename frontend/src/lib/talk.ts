@@ -4,11 +4,20 @@ import type { SpeechState } from '../hooks/useSpeech';
 /** Lets the core in the middle of the page drive the chat box's microphone. */
 interface TalkStore {
   state: SpeechState;
-  /** Start or finish talking; null while the microphone cannot be used. */
+  /** A spoken conversation is on: Jarvis listens again after each answer. */
+  live: boolean;
+  /** Start or end the conversation; null while the microphone cannot be used. */
   toggle: (() => void) | null;
+  /** Cut Jarvis off, whether he is thinking or speaking. */
+  interrupt: (() => void) | null;
 }
 
-export const useTalkStore = create<TalkStore>(() => ({ state: 'idle', toggle: null }));
+export const useTalkStore = create<TalkStore>(() => ({
+  state: 'idle',
+  live: false,
+  toggle: null,
+  interrupt: null,
+}));
 
 let micLevel = 0;
 
@@ -19,9 +28,9 @@ export const setMicLevel = (level: number) => {
 };
 
 const SPEECH_LEVEL = 0.12;
-const PAUSE_MS = 1500;
-const NO_SPEECH_MS = 8000;
-const MAX_MS = 60000;
+const PAUSE_MS = 800;
+const NO_SPEECH_MS = 30000;
+const MAX_MS = 45000;
 
 /**
  * Decide when someone has finished talking: a pause after speech, nothing said

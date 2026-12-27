@@ -211,6 +211,14 @@ export function InputArea() {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    // Speak while he is still writing. Without a known voice yet, the finished
+    // reply is read out by ChatArea instead.
+    const { voiceOutputEnabled, voiceAutoplay } = useAppStore.getState().settings;
+    const tts = useTtsStore.getState();
+    const reply = !deepResearch && voiceOutputEnabled && voiceAutoplay && tts.available
+      ? tts.startReply(assistantMsg.id)
+      : null;
+
     let accumulatedContent = '';
     let usage: TokenUsage | undefined;
     let complexity: { score: number; tier: string; suggested_max_tokens: number } | undefined;
@@ -368,7 +376,7 @@ export function InputArea() {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools },
+        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools, spoken: spoken !== '' },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
@@ -429,6 +437,7 @@ export function InputArea() {
             if (delta?.content) {
               if (!ttftMs) ttftMs = Date.now() - startTime;
               accumulatedContent += delta.content;
+              reply?.feed(accumulatedContent);
               setStreamState({ content: accumulatedContent, phase: '' });
 
               const now = Date.now();
@@ -447,6 +456,7 @@ export function InputArea() {
       }
       }
     } catch (err: any) {
+      reply?.finish(accumulatedContent);
       if (err.name === 'AbortError') {
         // User cancelled or model switch — keep whatever was accumulated
         if (!accumulatedContent) accumulatedContent = '(Generation stopped)';
@@ -463,6 +473,7 @@ export function InputArea() {
       // numbers don't get stuck on the last sample.
       useAppStore.getState().setLiveEnergy(null);
     } finally {
+      reply?.finish(accumulatedContent);
       if (!accumulatedContent) {
         accumulatedContent = 'No response was generated. Please try again.';
       }
@@ -544,43 +555,69 @@ export function InputArea() {
     sendRef.current = sendMessage;
   }, [sendMessage]);
 
-  const finishTalking = useCallback(async () => {
-    try {
-      const text = (await stopRecording()).trim();
-      if (text) void sendRef.current(text);
-      else toast("I didn't catch that. Please try again.");
-    } catch {
-      // Error is captured in useSpeech
-    }
-  }, [stopRecording]);
+  const live = useTalkStore((s) => s.live);
+  const ttsState = useTtsStore((s) => s.state);
+  const setLive = (on: boolean) => useTalkStore.setState({ live: on });
 
-  /** Tap to talk; a pause sends the message, and so does a second tap. */
-  const handleMicClick = useCallback(async () => {
-    if (speechState === 'recording') {
-      await finishTalking();
+  const listen = useCallback(async () => {
+    const started = await startRecording((verdict) => {
+      if (verdict === 'silent') {
+        cancelRecording();
+        setLive(false);
+        toast('Jarvis stopped listening. Tap to talk again.');
+        return;
+      }
+      stopRecording()
+        .then((text) => {
+          // Nothing understood: the loop below simply listens again.
+          if (text.trim() && useTalkStore.getState().live) void sendRef.current(text.trim());
+        })
+        .catch(() => setLive(false)); // The message is shown by useSpeech.
+    });
+    if (!started) setLive(false);
+    else if (!useTalkStore.getState().live) cancelRecording();
+  }, [startRecording, stopRecording, cancelRecording]);
+
+  // The conversation loop: whenever nobody is busy, it is the person's turn.
+  // The short delay keeps the end of his voice out of the microphone.
+  useEffect(() => {
+    if (!live || speechState !== 'idle' || ttsState !== 'idle' || streamState.isStreaming) return;
+    const timer = setTimeout(() => void listen(), 250);
+    return () => clearTimeout(timer);
+  }, [live, speechState, ttsState, streamState.isStreaming, listen]);
+
+  // A typed message takes the turn: do not record while he answers it.
+  useEffect(() => {
+    if (streamState.isStreaming && speechState === 'recording') cancelRecording();
+  }, [streamState.isStreaming, speechState, cancelRecording]);
+
+  const interrupt = useCallback(() => {
+    useTtsStore.getState().stop();
+    if (abortRef.current) stopStreaming();
+  }, [stopStreaming]);
+
+  /** Start a live conversation, or end it. */
+  const handleMicClick = useCallback(() => {
+    if (live) {
+      setLive(false);
+      if (speechState === 'recording') cancelRecording();
       return;
     }
-    if (speechState !== 'idle') return;
     if (!speechEnabled) updateSettings({ speechEnabled: true });
-    // Otherwise Jarvis would hear, and answer, his own voice.
-    useTtsStore.getState().stop();
-    await startRecording((verdict) => {
-      if (verdict === 'done') {
-        void finishTalking();
-      } else {
-        cancelRecording();
-        toast("I didn't hear anything. Tap again to talk.");
-      }
-    });
-  }, [speechState, speechEnabled, updateSettings, startRecording, finishTalking, cancelRecording]);
+    interrupt();
+    setLive(true);
+  }, [live, speechState, speechEnabled, updateSettings, cancelRecording, interrupt]);
 
   useEffect(() => {
     useTalkStore.setState({
       state: speechState,
-      toggle: micDisabled ? null : () => void handleMicClick(),
+      toggle: micDisabled ? null : handleMicClick,
+      interrupt,
     });
-  }, [speechState, micDisabled, handleMicClick]);
-  useEffect(() => () => useTalkStore.setState({ state: 'idle', toggle: null }), []);
+  }, [speechState, micDisabled, handleMicClick, interrupt]);
+  useEffect(() => () => useTalkStore.setState({
+    state: 'idle', live: false, toggle: null, interrupt: null,
+  }), []);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {

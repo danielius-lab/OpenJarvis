@@ -44,11 +44,19 @@ class KokoroOnnxTTSBackend(TTSBackend):
 
     def _ensure_model(self) -> Any:
         if self._model is None:
+            import onnxruntime as ort
             from kokoro_onnx import Kokoro
 
-            self._model = Kokoro(
-                str(self._dir / MODEL_FILE), str(self._dir / VOICES_FILE)
+            # Idle threads must not spin: the voice usually shares the CPU with
+            # a language model that is still writing the rest of the reply.
+            options = ort.SessionOptions()
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            session = ort.InferenceSession(
+                str(self._dir / MODEL_FILE),
+                options,
+                providers=["CPUExecutionProvider"],
             )
+            self._model = Kokoro.from_session(session, str(self._dir / VOICES_FILE))
         return self._model
 
     def synthesize(

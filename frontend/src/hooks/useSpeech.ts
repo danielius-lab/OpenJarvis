@@ -60,12 +60,12 @@ export function useSpeech() {
 
   const startRecording = useCallback(async (
     onEnd: (verdict: 'done' | 'silent') => void,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     setError(null);
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setError('Microphone not supported in this browser');
-      return;
+      return false;
     }
 
     try {
@@ -83,10 +83,12 @@ export function useSpeech() {
       mediaRecorderRef.current = recorder;
       setState('recording');
       stopWatchingRef.current = watchMicrophone(stream, onEnd);
+      return true;
     } catch {
       releaseMicrophone();
       setError('Microphone blocked. Allow it from the icon beside the address bar.');
       setState('idle');
+      return false;
     }
   }, [releaseMicrophone]);
 

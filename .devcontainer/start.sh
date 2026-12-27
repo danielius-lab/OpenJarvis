@@ -32,12 +32,21 @@ if ! curl -fsS -o /dev/null http://127.0.0.1:8000/health 2>/dev/null; then
 fi
 wait_for http://127.0.0.1:8000/health Jarvis "$OPENJARVIS_HOME/server.log"
 
-# Say hello to him now. Loading the model and reading his instructions can take
-# a minute, and the first real question should not have to wait for that.
-setsid nohup curl -s -o /dev/null http://127.0.0.1:8000/v1/chat/completions \
-    -H 'Content-Type: application/json' \
-    -d '{"model":"qwen3.5:2b","stream":true,"use_tools":false,"messages":[{"role":"user","content":"Hello"}]}' \
-    >/dev/null 2>&1 </dev/null &
+# Wake him up now. Loading his mind, voice and hearing takes a while, and the
+# first real question should not have to wait for that.
+warm_up() {
+    local api=http://127.0.0.1:8000/v1 sound
+    sound="$(mktemp)"
+    curl -s -o /dev/null "$api/chat/completions" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"qwen3.5:2b","stream":true,"use_tools":false,"spoken":true,"messages":[{"role":"user","content":"Hello"}]}'
+    curl -sf -o "$sound" "$api/speech/synthesize" \
+        -H 'Content-Type: application/json' -d '{"text":"I am ready."}' &&
+        curl -s -o /dev/null -F "file=@$sound;filename=ready.wav" "$api/speech/transcribe"
+    rm -f "$sound"
+}
+export -f warm_up
+setsid nohup bash -c warm_up >/dev/null 2>&1 </dev/null &
 
 # Merged changes install themselves; does nothing if already watching.
 setsid nohup bash .devcontainer/autoupdate.sh \

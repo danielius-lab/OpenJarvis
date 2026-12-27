@@ -7,9 +7,9 @@ type Mode = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 const LABELS: Record<Mode, string> = {
   idle: 'Tap to talk',
-  listening: 'Listening...',
+  listening: 'Listening... tap to end',
   thinking: 'Thinking...',
-  speaking: 'Speaking... tap to stop',
+  speaking: 'Speaking... tap to interrupt',
 };
 
 /** Outer ring: three arcs of glowing blocks. */
@@ -36,15 +36,16 @@ const HEXES = (() => {
 
 /** Jarvis himself: glows at rest, spins while thinking, vibrates as he speaks. */
 export function JarvisCore({ size, thinking }: { size: number; thinking: boolean }) {
-  const speaking = useTtsStore((s) => s.state === 'speaking');
-  const stopSpeaking = useTtsStore((s) => s.stop);
+  const ttsState = useTtsStore((s) => s.state);
   const talkState = useTalkStore((s) => s.state);
+  const live = useTalkStore((s) => s.live);
   const toggleTalk = useTalkStore((s) => s.toggle);
+  const interrupt = useTalkStore((s) => s.interrupt);
   const ref = useRef<HTMLButtonElement>(null);
 
-  const mode: Mode = speaking ? 'speaking'
+  const mode: Mode = ttsState === 'speaking' ? 'speaking'
     : talkState === 'recording' ? 'listening'
-    : thinking || talkState === 'transcribing' ? 'thinking'
+    : thinking || talkState === 'transcribing' || ttsState === 'loading' ? 'thinking'
     : 'idle';
 
   // Written straight to the element: re-rendering on every frame would be slow.
@@ -69,7 +70,8 @@ export function JarvisCore({ size, thinking }: { size: number; thinking: boolean
     };
   }, [mode, size]);
 
-  const canTap = mode === 'speaking' || (toggleTalk !== null && mode !== 'thinking');
+  const busy = mode === 'speaking' || (mode === 'thinking' && live);
+  const canTap = busy || (toggleTalk !== null && mode !== 'thinking');
   const label = mode === 'idle' && !toggleTalk ? 'Jarvis' : LABELS[mode];
 
   return (
@@ -80,7 +82,7 @@ export function JarvisCore({ size, thinking }: { size: number; thinking: boolean
         className="jarvis-core"
         data-mode={mode}
         disabled={!canTap}
-        onClick={() => (mode === 'speaking' ? stopSpeaking() : toggleTalk?.())}
+        onClick={() => (busy ? interrupt?.() : toggleTalk?.())}
         aria-label={label}
         style={{ width: size, height: size }}
       >

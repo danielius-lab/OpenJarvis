@@ -288,3 +288,58 @@ describe('autoplay gating', () => {
     ).toBe(false);
   });
 });
+
+describe('startReply', () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const latest = () => FakeAudio.instances[FakeAudio.instances.length - 1];
+
+  it('speaks the first sentence before the reply is complete, then the rest in order', async () => {
+    synth.mockImplementation(async () => new Blob(['wav']));
+    const reply = useTtsStore.getState().startReply('m1');
+    reply.feed('Good evening');
+    await flush();
+    expect(synth).not.toHaveBeenCalled();
+
+    reply.feed('Good evening. The time is');
+    await flush();
+    expect(synth.mock.calls.map((c) => c[0])).toEqual(['Good evening.']);
+    expect(useTtsStore.getState().state).toBe('speaking');
+
+    reply.finish('Good evening. The time is nine.');
+    await flush();
+    expect(synth.mock.calls.map((c) => c[0])).toEqual(['Good evening.', 'The time is nine.']);
+    expect(FakeAudio.instances).toHaveLength(1);
+
+    latest().onended?.();
+    await flush();
+    expect(FakeAudio.instances).toHaveLength(2);
+    latest().onended?.();
+    await flush();
+    expect(useTtsStore.getState().state).toBe('idle');
+  });
+
+  it('says nothing more after stop()', async () => {
+    synth.mockImplementation(async () => new Blob(['wav']));
+    const reply = useTtsStore.getState().startReply('m1');
+    reply.feed('One is here. Two');
+    await flush();
+    useTtsStore.getState().stop();
+    reply.finish('One is here. Two is here.');
+    await flush();
+    expect(synth).toHaveBeenCalledTimes(1);
+    expect(useTtsStore.getState().state).toBe('idle');
+  });
+
+  it('reports a failed sentence and becomes idle', async () => {
+    synth.mockRejectedValue(new Error('no voice'));
+    useTtsStore.getState().startReply('m1').finish('Hello there.');
+    await flush();
+    expect(useTtsStore.getState()).toMatchObject({ state: 'idle', error: 'no voice', errorId: 'm1' });
+  });
+
+  it('becomes idle when there is nothing to say', async () => {
+    useTtsStore.getState().startReply('m1').finish('');
+    await flush();
+    expect(useTtsStore.getState().state).toBe('idle');
+  });
+});
