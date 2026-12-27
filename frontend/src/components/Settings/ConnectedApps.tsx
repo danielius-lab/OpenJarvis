@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Bell, CalendarDays, CloudSun, Mail, type LucideIcon } from 'lucide-react';
+import { Bell, CalendarDays, CloudSun, KeyRound, Mail, type LucideIcon } from 'lucide-react';
 import {
   connectApp,
   disconnectApp,
@@ -29,25 +29,22 @@ interface AppCard {
 
 const CARDS: AppCard[] = [
   {
+    id: 'calendar',
+    name: 'Google Calendar',
+    icon: CalendarDays,
+    about: 'Copy one link and paste it here.',
+    example: "What's on my calendar tomorrow?",
+    fields: [{ name: 'link', label: 'Paste the link here' }],
+  },
+  {
     id: 'gmail',
     name: 'Gmail',
     icon: Mail,
-    about: 'Easiest way to let Jarvis see your mail.',
+    about: 'Copy one password and paste it here.',
     example: 'Do I have new emails?',
     fields: [
       { name: 'email', label: 'Your Gmail address' },
-      { name: 'password', label: '16-letter app password', secret: true },
-    ],
-  },
-  {
-    id: 'google',
-    name: 'Google Calendar, Tasks and Gmail',
-    icon: CalendarDays,
-    about: 'Normal Google sign-in, after a setup you do once.',
-    example: "What's on my calendar tomorrow?",
-    fields: [
-      { name: 'client_id', label: 'Client ID' },
-      { name: 'client_secret', label: 'Client secret', secret: true },
+      { name: 'password', label: 'Paste the 16 letters here', secret: true },
     ],
   },
   {
@@ -64,9 +61,19 @@ const CARDS: AppCard[] = [
     icon: Bell,
     about: 'What is new on your GitHub.',
     example: 'Anything new on GitHub?',
-    fields: [{ name: 'token', label: 'GitHub token', secret: true }],
+    fields: [{ name: 'token', label: 'Paste the token here', secret: true }],
   },
 ];
+
+// Only for people who already made their own Google project.
+const GOOGLE_SIGN_IN: AppCard = {
+  id: 'google',
+  name: 'Google sign-in',
+  icon: KeyRound,
+  about: 'You already set this up. You do not need it if you use the boxes above.',
+  example: "What's on my calendar tomorrow?",
+  fields: [],
+};
 
 function Link({ href, children }: { href: string; children: ReactNode }) {
   return (
@@ -76,65 +83,41 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-function CopyAddress({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <span className="flex items-center gap-2 mt-1">
-      <code className="px-2 py-1 rounded break-all select-all" style={{ background: 'var(--color-bg-tertiary)' }}>
-        {value}
-      </code>
-      <button
-        type="button"
-        className="underline cursor-pointer shrink-0"
-        style={{ color: 'var(--color-accent)' }}
-        onClick={() => {
-          navigator.clipboard?.writeText(value).then(() => setCopied(true), () => {});
-        }}
-      >
-        {copied ? 'Copied' : 'Copy'}
-      </button>
-    </span>
-  );
-}
-
-const CONSOLE = 'https://console.cloud.google.com';
-
-function Steps({ app }: { app: AppStatus }) {
-  if (app.id === 'weather') return null;
-  let steps: ReactNode[];
-  if (app.id === 'gmail') {
+function Steps({ id }: { id: AppId }) {
+  let steps: ReactNode[] = [];
+  if (id === 'calendar') {
     steps = [
-      <>Turn on <Link href="https://myaccount.google.com/signinoptions/twosv">2-Step Verification</Link> if it is off.</>,
-      <>Open <Link href="https://myaccount.google.com/apppasswords">App passwords</Link>, type the name Jarvis and press Create.</>,
-      <>Paste the 16 letters here. Your normal password does not work.</>,
+      <>On a computer, open <Link href="https://calendar.google.com/calendar/r/settings">Google Calendar settings</Link>.</>,
+      <>On the left, under <b>Settings for my calendars</b>, click your name. Then click <b>Integrate calendar</b>.</>,
+      <>Next to <b>Secret address in iCal format</b>, press the copy button. Paste it below.</>,
     ];
-  } else if (app.id === 'github') {
+  } else if (id === 'gmail') {
     steps = [
-      <>Open <Link href="https://github.com/settings/tokens/new?scopes=notifications&description=Jarvis">New GitHub token</Link>. The right box is already ticked.</>,
-      <>Press Generate token at the bottom, then paste it here.</>,
+      <>Open <Link href="https://myaccount.google.com/apppasswords">Google app passwords</Link>. Type Jarvis and press <b>Create</b>.</>,
+      <>Google shows 16 letters. Paste them below. Your normal password does not work here.</>,
     ];
-  } else {
+  } else if (id === 'github') {
     steps = [
-      <>Make a <Link href={`${CONSOLE}/projectcreate`}>new Google project</Link> called Jarvis. Keep it chosen at the top of the page in every next step.</>,
-      <>
-        Press Enable on each of these: <Link href={`${CONSOLE}/apis/library/calendar-json.googleapis.com`}>Calendar</Link>,{' '}
-        <Link href={`${CONSOLE}/apis/library/gmail.googleapis.com`}>Gmail</Link>,{' '}
-        <Link href={`${CONSOLE}/apis/library/tasks.googleapis.com`}>Tasks</Link>.
-      </>,
-      <>Open <Link href={`${CONSOLE}/auth/overview`}>Google Auth Platform</Link>, press Get started, name it Jarvis and choose External.</>,
-      <>Open <Link href={`${CONSOLE}/auth/audience`}>Audience</Link> and press Publish app. Otherwise Google signs you out every 7 days.</>,
-      <>
-        Open <Link href={`${CONSOLE}/auth/clients/create`}>Create client</Link>, choose Web application, and add this under
-        Authorized redirect URIs:
-        <CopyAddress value={app.redirect_uri ?? ''} />
-      </>,
-      <>Press Create, then paste the Client ID and Client secret here.</>,
+      <>Open <Link href="https://github.com/settings/tokens/new?scopes=notifications&description=Jarvis">New GitHub token</Link> and press <b>Generate token</b> at the bottom.</>,
+      <>Copy it and paste it below.</>,
     ];
   }
+  if (!steps.length) return null;
   return (
-    <ol className="list-decimal pl-5 flex flex-col gap-2 text-xs mb-3" style={{ color: 'var(--color-text-secondary)' }}>
-      {steps.map((step, i) => <li key={i}>{step}</li>)}
-    </ol>
+    <div className="text-xs mb-3" style={{ color: 'var(--color-text-secondary)' }}>
+      <ol className="list-decimal pl-5 flex flex-col gap-2">
+        {steps.map((step, i) => <li key={i}>{step}</li>)}
+      </ol>
+      {id === 'gmail' && (
+        <p className="mt-2">
+          Does Google say this is not available? First turn on{' '}
+          <Link href="https://myaccount.google.com/signinoptions/twosv">2-Step Verification</Link>, then try step 1 again.
+        </p>
+      )}
+      {id === 'calendar' && (
+        <p className="mt-2">Anyone with this link can read your calendar, so do not send it to anybody.</p>
+      )}
+    </div>
   );
 }
 
@@ -171,8 +154,7 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
       setValues({});
       setOpen(false);
       await reload();
-      if (card.id === 'google') setNote({ text: 'Setup saved. Now press Sign in with Google.', good: true });
-      else await check();
+      await check();
     } catch (e) {
       setNote({ text: message(e), good: false });
     }
@@ -243,12 +225,16 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
             </>
           ) : (
             <>
-              {app.ready && (
-                <button type="button" className={button} style={strong} onClick={() => void signIn()}>Sign in with Google</button>
+              {card.id === 'google' ? (
+                <>
+                  <button type="button" className={button} style={strong} onClick={() => void signIn()}>Sign in</button>
+                  <button type="button" className={button} style={plain} disabled={!!busy} onClick={() => void disconnect()}>Remove</button>
+                </>
+              ) : (
+                <button type="button" className={button} style={open ? plain : strong} aria-expanded={open} onClick={() => setOpen(!open)}>
+                  {open ? 'Close' : 'Connect'}
+                </button>
               )}
-              <button type="button" className={button} style={app.ready || open ? plain : strong} aria-expanded={open} onClick={() => setOpen(!open)}>
-                {open ? 'Close' : app.ready ? 'Setup' : 'Connect'}
-              </button>
             </>
           )}
         </div>
@@ -261,7 +247,7 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
           autoComplete="off"
           onSubmit={(e) => { e.preventDefault(); if (complete && !busy) void save(); }}
         >
-          <Steps app={app} />
+          <Steps id={card.id} />
           <div className="flex flex-col gap-2">
             {card.fields.map((f) => (
               <label key={f.name} className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
@@ -317,8 +303,8 @@ export function ConnectedApps() {
   return (
     <Section title="Connected apps">
       <p className="text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
-        Jarvis looks in an app only when you ask about it, and can read but not change anything. Sign-ins stay on your
-        server. When the online brain is on, the emails or events needed for an answer are sent to Groq.
+        Connect only what you want. Jarvis can read these apps, not change them. With the online brain on, the emails or
+        events needed for an answer are sent to Groq.
       </p>
       {!status && !error && <div className="text-xs py-3" style={{ color: 'var(--color-text-tertiary)' }}>Checking...</div>}
       {error && !status && (
@@ -327,8 +313,9 @@ export function ConnectedApps() {
           <button type="button" className="underline cursor-pointer" onClick={() => void reload()}>Try again</button>
         </div>
       )}
-      {status && CARDS.map((card) => {
+      {status && [...CARDS, GOOGLE_SIGN_IN].map((card) => {
         const app = status.apps.find((a) => a.id === card.id);
+        if (card.id === 'google' && !app?.ready) return null;
         return app && <AppRow key={card.id} card={card} app={app} reload={reload} />;
       })}
     </Section>

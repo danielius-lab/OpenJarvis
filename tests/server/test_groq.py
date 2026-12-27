@@ -72,7 +72,7 @@ def test_answers_online_within_the_token_limit(
 ):
     seen = []
 
-    async def online(model, messages, temperature, max_tokens):
+    async def online(model, messages, temperature, max_tokens, **_):
         seen.append((model, max_tokens))
         yield "online "
         yield "answer"
@@ -85,7 +85,7 @@ def test_answers_online_within_the_token_limit(
 
 @pytest.mark.parametrize("failure", ["error", "empty", "slow"])
 def test_local_model_answers_when_groq_does_not(client, engine, monkeypatch, failure):
-    async def online(*args):
+    async def online(*args, **_):
         if failure == "error":
             raise httpx.ConnectError("limit reached")
         if failure == "slow":
@@ -141,7 +141,7 @@ async def test_request_sent_to_groq(monkeypatch):
 def test_movie_line_is_answered_without_any_model(
     client, engine, monkeypatch, line, spoken
 ):
-    async def online(*args):
+    async def online(*args, **_):
         raise AssertionError("no model should be asked")
         yield
 

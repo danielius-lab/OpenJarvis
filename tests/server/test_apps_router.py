@@ -6,6 +6,7 @@ import imaplib
 import json
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -13,7 +14,7 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openjarvis.connectors import live, oauth
+from openjarvis.connectors import ical_link, live, oauth
 from openjarvis.server import apps_router as module
 
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc)
@@ -68,6 +69,8 @@ def test_google_sign_in(client):
     client.delete("/v1/apps/google")
     google = _app(client, "google")
     assert google["ready"] and not google["connected"]
+    client.delete("/v1/apps/google")
+    assert not _app(client, "google")["ready"]
 
 
 def test_google_callback_needs_a_started_sign_in(client):
@@ -185,6 +188,68 @@ def test_weather_needs_only_a_city(client):
 
 
 @respx.mock
+def test_weather_in_any_city(client):
+    """A named city wins over the saved one, and needs nothing saved at all."""
+
+    def find(request):
+        name = request.url.params["name"]
+        known = {"London": ("United Kingdom", 51.5), "Paris": ("France", 48.9)}
+        if name not in known:
+            return httpx.Response(200, json={})
+        country, latitude = known[name]
+        place = {"name": name, "country": country, "latitude": latitude}
+        return httpx.Response(200, json={"results": [{**place, "longitude": 0}]})
+
+    respx.get("https://geocoding-api.open-meteo.com/v1/search").mock(side_effect=find)
+    forecast = respx.get("https://api.open-meteo.com/v1/forecast").respond(
+        json={
+            "current": {"temperature_2m": 8, "weather_code": 61},
+            "daily": {
+                "time": [],
+                "weather_code": [],
+                "temperature_2m_max": [],
+                "temperature_2m_min": [],
+                "precipitation_probability_max": [],
+            },
+        }
+    )
+    oauth.save_tokens(
+        live.saved_file("weather_place"),
+        {"name": "Vilnius, Lithuania", "latitude": 54.7, "longitude": 25.3},
+    )
+    asked = ["Tell me the weather forecast in London."]
+    assert "Now in London, United Kingdom" in live.live_facts(asked, NOW)
+    assert "51.5" in str(forecast.calls.last.request.url)
+    asked.append("And tomorrow?")
+    assert "Now in London" in live.live_facts(asked, NOW)
+    asked.append("What about Paris France?")
+    assert "Now in Paris" in live.live_facts(asked, NOW)
+    assert "Now in Vilnius" in live.live_facts(["Will it rain today?"], NOW)
+    lost = live.live_facts(["Weather in Qwertyville?"], NOW)
+    assert "No place called Qwertyville was found" in lost
+
+
+@pytest.mark.parametrize(
+    "question, place",
+    [
+        ("What's the weather of Vilnius?", "Vilnius"),
+        ("Weather forecast in London tomorrow", "London"),
+        ("what's the weather in new york today", "new york"),
+        ("London weather", "London"),
+        ("How is the weather in London's center", "London"),
+        ("Will it rain in Los Angeles this week?", "Los Angeles"),
+        ("What's the weather like in the morning?", ""),
+        ("What's the weather for tomorrow?", ""),
+        ("What's the weather forecast for Monday?", ""),
+        ("Jarvis, weather please", ""),
+        ("Do I need an umbrella today?", ""),
+    ],
+)
+def test_place_in(question, place):
+    assert live.place_in([question]) == place
+
+
+@respx.mock
 def test_calendar_facts(client):
     _sign_in(client)
     base = "https://www.googleapis.com/calendar/v3"
@@ -233,8 +298,11 @@ def test_a_failing_app_is_explained(client):
         (["What's on my calendar today?", "And tomorrow?"], ["calendar"]),
         (["What is the weather like"], ["weather"]),
         (["What's the weather like?"], ["weather"]),
+        (["What's on my calendar today?", "Thank you!"], []),
+        (["What's the weather like?", "Tell me a joke"], []),
         (["What is the capital of Spain?"], []),
         (["What is an email?"], []),
+        (["Weather forecast in London"], ["weather"]),
         (["Can you write an email to my boss?"], []),
         ([], []),
     ],
@@ -246,7 +314,7 @@ def test_topics(questions, topics):
 def test_not_connected_is_said(client):
     assert live.live_facts(["Read my emails"], NOW) == ""
     assert "cannot see your Gmail" in live.missing_app(["Read my emails"])
-    assert "city" in live.missing_app(["What's the weather like?"])
+    assert "Which city" in live.missing_app(["What's the weather like?"])
     assert not live.missing_app(["I need to finish my tasks, any tips?"])
     assert live.live_facts(["Tell me a joke"], NOW) == ""
     assert not live.can_answer(["Read my emails"])
@@ -299,3 +367,105 @@ def test_quick_answers_get_the_facts(client, monkeypatch):
         )
     assert "from Ann: Hello" in seen[0]
     assert "Ann" not in seen[1]
+
+
+LINK = "https://calendar.google.com/calendar/ical/me%40x.com/private-abc/basic.ics"
+ICS = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:1
+DTSTART:20261228T140000Z
+DTEND:20261228T150000Z
+SUMMARY:Dentist\\, with a very long
+  name
+LOCATION:Main Street 1
+BEGIN:VALARM
+DESCRIPTION:alarm
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:2
+DTSTART;TZID=Europe/Oslo:20260706T090000
+DTEND;TZID=Europe/Oslo:20260706T093000
+RRULE:FREQ=WEEKLY;UNTIL=20270201T080000Z;BYDAY=MO,WE,TH
+EXDATE;TZID=Europe/Oslo:20261230T090000
+SUMMARY:Standup
+END:VEVENT
+BEGIN:VEVENT
+UID:2
+RECURRENCE-ID;TZID=Europe/Oslo:20261231T090000
+DTSTART;TZID=Europe/Oslo:20261231T110000
+DTEND;TZID=Europe/Oslo:20261231T113000
+SUMMARY:Standup moved
+END:VEVENT
+BEGIN:VEVENT
+UID:3
+DTSTART;VALUE=DATE:20000101
+DTEND;VALUE=DATE:20000102
+RRULE:FREQ=YEARLY
+SUMMARY:Birthday
+END:VEVENT
+BEGIN:VEVENT
+UID:4
+DTSTART:20261229T100000Z
+STATUS:CANCELLED
+SUMMARY:Gone
+END:VEVENT
+BEGIN:VEVENT
+UID:5
+DTSTART:nonsense
+SUMMARY:Broken
+END:VEVENT
+BEGIN:VEVENT
+UID:6
+DTSTART:20200101T100000Z
+DTEND:20200101T110000Z
+SUMMARY:Long ago
+END:VEVENT
+END:VCALENDAR
+""".replace("\n", "\r\n")
+
+
+@respx.mock
+def test_calendar_with_one_pasted_link(client):
+    ical_link._kept.clear()
+    respx.get(LINK).respond(text=ICS)
+    reply = client.post("/v1/apps/calendar/connect", json={"link": f" {LINK} "})
+    assert reply.status_code == 200
+    assert _app(client, "calendar")["connected"]
+    assert client.post("/v1/apps/calendar/test").json() == {"works": True}
+
+    lines = live.read_calendar_link(NOW.astimezone(ZoneInfo("Europe/Oslo")))
+    assert lines == [
+        "Monday 28 December, 15:00 to 16:00: Dentist, with a very long name "
+        "at Main Street 1",
+        "Thursday 31 December, 11:00 to 11:30: Standup moved",
+        "Friday 01 January, all day: Birthday",
+        "Monday 04 January, 09:00 to 09:30: Standup",
+    ]
+    client.delete("/v1/apps/calendar")
+    assert not _app(client, "calendar")["connected"]
+
+
+@pytest.mark.parametrize(
+    "link, hint",
+    [
+        ("https://evil.example/calendar/ical/a/private-b/basic.ics", "not the right"),
+        ("https://calendar.google.com/calendar/embed?src=me", "different Google link"),
+        (LINK.replace("private-abc", "public"), "public address"),
+        ("", "not the right link"),
+    ],
+)
+def test_wrong_calendar_links_are_explained(client, link, hint):
+    reply = client.post("/v1/apps/calendar/connect", json={"link": link})
+    assert reply.status_code == 400
+    assert hint in reply.json()["detail"]
+
+
+@respx.mock
+def test_calendar_link_google_does_not_know(client):
+    ical_link._kept.clear()
+    respx.get(LINK).respond(404)
+    reply = client.post("/v1/apps/calendar/connect", json={"link": LINK})
+    assert "Copy it again" in reply.json()["detail"]
+    assert "private-abc" not in reply.text

@@ -7,6 +7,7 @@ httpx directly so no cloud SDK packages are required.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
@@ -17,6 +18,7 @@ import httpx
 from openjarvis.core.ollama_host import ollama_host_from_env
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message
+from openjarvis.server.look_up import TOOLS, LookUps
 from openjarvis.speech._stubs import TranscriptionResult
 
 # ---------------------------------------------------------------------------
@@ -187,7 +189,9 @@ async def _stream_openai(
     base_url: str = "https://api.openai.com/v1",
     api_key_name: str = "OPENAI_API_KEY",
     extra: dict[str, Any] | None = None,
+    tool_calls: dict[int, dict[str, str]] | None = None,
 ) -> AsyncIterator[str]:
+    """Yield the answer's text; what the model wants to call goes in *tool_calls*."""
     keys = _load_keys()
     api_key = keys.get(api_key_name, "")
     if not api_key:
@@ -221,11 +225,109 @@ async def _stream_openai(
                     break
                 try:
                     chunk = json.loads(data)
-                    delta = chunk["choices"][0]["delta"].get("content") or ""
+                    if chunk.get("error") and tool_calls is not None:
+                        raise _ToolCallError(str(chunk["error"])[:200])
+                    change = chunk["choices"][0]["delta"]
+                    if tool_calls is not None:
+                        _collect_tool_calls(change, tool_calls)
+                    delta = change.get("content") or ""
                     if delta:
                         yield delta
+                except _ToolCallError:
+                    raise
                 except Exception:
                     pass
+
+
+class _ToolCallError(RuntimeError):
+    """The provider reported that a tool call went wrong."""
+
+
+def _collect_tool_calls(change: dict[str, Any], calls: dict[int, dict[str, str]]):
+    """Tool calls arrive in pieces; put them together by their index."""
+    for piece in change.get("tool_calls") or []:
+        call = calls.setdefault(
+            piece.get("index", 0), {"id": "", "name": "", "arguments": ""}
+        )
+        function = piece.get("function") or {}
+        call["id"] = piece.get("id") or call["id"]
+        call["name"] = function.get("name") or call["name"]
+        call["arguments"] += function.get("arguments") or ""
+
+
+_GROQ_OPTIONS: dict[str, Any] = {
+    # Answer right away instead of thinking at length first.
+    "reasoning_effort": "low",
+    "include_reasoning": False,
+}
+_MAX_LOOK_UPS = 2
+
+
+async def _stream_groq(
+    model: str,
+    messages: Sequence[Message],
+    temperature: float,
+    max_tokens: int,
+    look_ups: LookUps | None,
+) -> AsyncIterator[str]:
+    """Answer with Groq, looking things up first when the model asks for it."""
+    history = _to_openai_msgs(messages)
+
+    def ask(extra: dict[str, Any], calls: dict[int, dict[str, str]] | None):
+        return _stream_openai(
+            model,
+            messages,
+            temperature,
+            max_tokens,
+            base_url="https://api.groq.com/openai/v1",
+            api_key_name="GROQ_API_KEY",
+            extra={**_GROQ_OPTIONS, "messages": history, **extra},
+            tool_calls=calls,
+        )
+
+    for _ in range(_MAX_LOOK_UPS if look_ups else 0):
+        calls: dict[int, dict[str, str]] = {}
+        wrote = False
+        try:
+            async for token in ask({"tools": TOOLS}, calls):
+                wrote = True
+                yield token
+        except (_ToolCallError, httpx.HTTPStatusError) as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", 400)
+            if wrote or status != 400:
+                raise
+            break  # A garbled tool call: answer without tools.
+        if not calls:
+            return
+        wanted = [
+            {**call, "id": call["id"] or f"call_{i}"} for i, call in calls.items()
+        ]
+        history.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }
+                    for call in wanted
+                ],
+            }
+        )
+        results = await asyncio.gather(
+            *(look_ups.run(call["name"], call["arguments"]) for call in wanted)
+        )
+        for call, result in zip(wanted, results):
+            history.append(
+                {"role": "tool", "tool_call_id": call["id"], "content": result}
+            )
+    async for token in ask({}, None):
+        yield token
 
 
 async def _stream_anthropic(
@@ -428,8 +530,12 @@ async def stream_cloud(
     messages: Sequence[Message],
     temperature: float = 0.7,
     max_tokens: int = 1024,
+    look_ups: LookUps | None = None,
 ) -> AsyncIterator[str]:
-    """Stream tokens from a cloud provider for the given model."""
+    """Stream tokens from a cloud provider for the given model.
+
+    With *look_ups*, Groq models may look things up before they answer.
+    """
     provider = get_provider(model)
 
     if provider == "openai":
@@ -479,15 +585,12 @@ async def stream_cloud(
             yield token
 
     elif provider == "groq":
-        async for token in _stream_openai(
+        async for token in _stream_groq(
             model.removeprefix(_GROQ_PREFIX),
             messages,
             temperature,
             max_tokens,
-            base_url="https://api.groq.com/openai/v1",
-            api_key_name="GROQ_API_KEY",
-            # Answer right away instead of thinking at length first.
-            extra={"reasoning_effort": "low", "include_reasoning": False},
+            look_ups,
         ):
             yield token
 
