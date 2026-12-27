@@ -1002,9 +1002,6 @@ speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 async def transcribe_speech(request: Request):
     """Transcribe uploaded audio to text."""
     backend = getattr(request.app.state, "speech_backend", None)
-    if backend is None:
-        raise HTTPException(status_code=501, detail="Speech backend not configured")
-
     form = await request.form()
     audio_file = form.get("file")
     if audio_file is None:
@@ -1051,6 +1048,9 @@ async def transcribe_speech(request: Request):
                     exc,
                 )
 
+    if backend is None:
+        raise HTTPException(status_code=501, detail="Speech backend not configured")
+
     try:
         result = await asyncio.to_thread(
             backend.transcribe,
@@ -1079,6 +1079,11 @@ async def speech_health(request: Request):
     """Check if a speech backend is available."""
     backend = getattr(request.app.state, "speech_backend", None)
     if backend is None:
+        from openjarvis.server.cloud_router import has_groq_key
+
+        # Enough on its own, though only for pages that may use it.
+        if has_groq_key():
+            return {"available": True, "backend": "groq"}
         return {"available": False, "reason": "No speech backend configured"}
     try:
         available = backend.health()
