@@ -32,6 +32,10 @@ _MINIMAX_PREFIXES = ("MiniMax-",)
 # their routing prefix before the generic '"/" means OpenRouter' fallback
 # below — otherwise "atlascloud/openai/gpt-4.1-mini" is sent to OpenRouter.
 _ATLASCLOUD_PREFIX = "atlascloud/"
+_GROQ_PREFIX = "groq/"
+
+# Offered in the chat page as soon as GROQ_API_KEY is set.
+GROQ_MODEL = "groq/openai/gpt-oss-120b"
 
 # HuggingFace orgs that host local-only quantised models — never route to cloud.
 _LOCAL_HF_ORGS = (
@@ -67,6 +71,7 @@ def _load_keys() -> dict[str, str]:
         "OPENROUTER_API_KEY",
         "MINIMAX_API_KEY",
         "ATLASCLOUD_API_KEY",
+        "GROQ_API_KEY",
     ):
         val = os.environ.get(name)
         if val:
@@ -90,11 +95,18 @@ def get_provider(model: str) -> str | None:
         return "minimax"
     if model.startswith(_ATLASCLOUD_PREFIX):
         return "atlascloud"
+    if model.startswith(_GROQ_PREFIX):
+        return "groq"
     if any(model.startswith(org) for org in _LOCAL_HF_ORGS):
         return None  # local model, never route to cloud
     if "/" in model:  # openrouter format: "meta-llama/llama-3-8b"
         return "openrouter"
     return None
+
+
+def has_groq_key() -> bool:
+    """Whether the fast online model can be offered."""
+    return bool(_load_keys().get("GROQ_API_KEY"))
 
 
 def is_cloud_model(model: str) -> bool:
@@ -172,6 +184,7 @@ async def _stream_openai(
     max_tokens: int,
     base_url: str = "https://api.openai.com/v1",
     api_key_name: str = "OPENAI_API_KEY",
+    extra: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     keys = _load_keys()
     api_key = keys.get(api_key_name, "")
@@ -184,6 +197,7 @@ async def _stream_openai(
         "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": True,
+        **(extra or {}),
     }
 
     async with httpx.AsyncClient(timeout=180) as client:
@@ -423,6 +437,19 @@ async def stream_cloud(
             max_tokens,
             base_url="https://api.atlascloud.ai/v1",
             api_key_name="ATLASCLOUD_API_KEY",
+        ):
+            yield token
+
+    elif provider == "groq":
+        async for token in _stream_openai(
+            model.removeprefix(_GROQ_PREFIX),
+            messages,
+            temperature,
+            max_tokens,
+            base_url="https://api.groq.com/openai/v1",
+            api_key_name="GROQ_API_KEY",
+            # Answer right away instead of thinking at length first.
+            extra={"reasoning_effort": "low", "include_reasoning": False},
         ):
             yield token
 
