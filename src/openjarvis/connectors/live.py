@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import httpx
 
-from openjarvis.connectors import oauth
+from openjarvis.connectors import ical_link, oauth
 from openjarvis.connectors.google_auth import GoogleAuthError, call_with_refresh
 
 logger = logging.getLogger(__name__)
@@ -107,6 +107,23 @@ def google_connected() -> bool:
     """Whether the user has signed in with Google."""
     tokens = oauth.load_tokens(saved_file("gcalendar")) or {}
     return bool(tokens.get("access_token"))
+
+
+def calendar_link() -> str:
+    """The secret calendar link the user pasted, or ""."""
+    return (oauth.load_tokens(saved_file("calendar_link")) or {}).get("link", "")
+
+
+def save_calendar_link(link: str) -> None:
+    """Remember the secret calendar link once it has been read successfully."""
+    link = ical_link.check_link(link)
+    try:
+        ical_link.download(link)
+    except httpx.HTTPStatusError:
+        raise ValueError(
+            "Google does not know this link. Copy it again with the copy button."
+        ) from None
+    oauth.save_tokens(saved_file("calendar_link"), {"link": link})
 
 
 def gmail_imap():
@@ -224,6 +241,23 @@ def read_calendar(now: datetime) -> List[str]:
             events.append((order, text + (f" at {place}" if place else "")))
     events.sort(key=lambda item: item[0])
     return [text for _, text in events[:15]] or ["Nothing in the next seven days."]
+
+
+def read_calendar_link(now: datetime) -> List[str]:
+    """The same week, read through the secret calendar link."""
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    text = ical_link.download(calendar_link())
+    lines = []
+    for event in ical_link.upcoming(text, start, start + timedelta(days=8)):
+        if isinstance(event.start, datetime):
+            if event.end < now:
+                continue
+            when = f"{event.start:%A %d %B, %H:%M} to {event.end:%H:%M}"
+        else:
+            when = f"{event.start:%A %d %B}, all day"
+        place = f" at {_short(event.place, 60)}" if event.place else ""
+        lines.append(f"{when}: {_short(event.title)}{place}")
+    return lines[:15] or ["Nothing in the next seven days."]
 
 
 def read_google_mail(now: datetime, question: str = "") -> List[str]:
@@ -436,8 +470,13 @@ def _readers(question: str) -> Dict[str, tuple[str, Optional[Callable]]]:
         mail = lambda now: read_google_mail(now, question)  # noqa: E731
     elif gmail_imap().is_connected():
         mail = lambda now: read_imap_mail(now, question)  # noqa: E731
+    calendar: Optional[Callable] = None
+    if calendar_link():
+        calendar = read_calendar_link
+    elif google:
+        calendar = read_calendar
     return {
-        "calendar": ("Google Calendar", read_calendar if google else None),
+        "calendar": ("Google Calendar", calendar),
         "mail": ("Gmail", mail),
         "tasks": ("Google Tasks", read_tasks if google else None),
         "github": (
@@ -474,6 +513,8 @@ def missing_app(questions: Sequence[str]) -> str:
             "I do not know your city yet. You can set it in Settings, under "
             "Connected apps, next to Weather."
         )
+    if name == "Google Tasks":
+        return "I cannot see your to-do list. I can read your calendar and your email."
     return (
         f"I cannot see your {name} yet. You can connect it in Settings, under "
         "Connected apps."

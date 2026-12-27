@@ -6,6 +6,7 @@ import imaplib
 import json
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -13,7 +14,7 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openjarvis.connectors import live, oauth
+from openjarvis.connectors import ical_link, live, oauth
 from openjarvis.server import apps_router as module
 
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc)
@@ -68,6 +69,8 @@ def test_google_sign_in(client):
     client.delete("/v1/apps/google")
     google = _app(client, "google")
     assert google["ready"] and not google["connected"]
+    client.delete("/v1/apps/google")
+    assert not _app(client, "google")["ready"]
 
 
 def test_google_callback_needs_a_started_sign_in(client):
@@ -299,3 +302,105 @@ def test_quick_answers_get_the_facts(client, monkeypatch):
         )
     assert "from Ann: Hello" in seen[0]
     assert "Ann" not in seen[1]
+
+
+LINK = "https://calendar.google.com/calendar/ical/me%40x.com/private-abc/basic.ics"
+ICS = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:1
+DTSTART:20261228T140000Z
+DTEND:20261228T150000Z
+SUMMARY:Dentist\\, with a very long
+  name
+LOCATION:Main Street 1
+BEGIN:VALARM
+DESCRIPTION:alarm
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:2
+DTSTART;TZID=Europe/Oslo:20260706T090000
+DTEND;TZID=Europe/Oslo:20260706T093000
+RRULE:FREQ=WEEKLY;UNTIL=20270201T080000Z;BYDAY=MO,WE,TH
+EXDATE;TZID=Europe/Oslo:20261230T090000
+SUMMARY:Standup
+END:VEVENT
+BEGIN:VEVENT
+UID:2
+RECURRENCE-ID;TZID=Europe/Oslo:20261231T090000
+DTSTART;TZID=Europe/Oslo:20261231T110000
+DTEND;TZID=Europe/Oslo:20261231T113000
+SUMMARY:Standup moved
+END:VEVENT
+BEGIN:VEVENT
+UID:3
+DTSTART;VALUE=DATE:20000101
+DTEND;VALUE=DATE:20000102
+RRULE:FREQ=YEARLY
+SUMMARY:Birthday
+END:VEVENT
+BEGIN:VEVENT
+UID:4
+DTSTART:20261229T100000Z
+STATUS:CANCELLED
+SUMMARY:Gone
+END:VEVENT
+BEGIN:VEVENT
+UID:5
+DTSTART:nonsense
+SUMMARY:Broken
+END:VEVENT
+BEGIN:VEVENT
+UID:6
+DTSTART:20200101T100000Z
+DTEND:20200101T110000Z
+SUMMARY:Long ago
+END:VEVENT
+END:VCALENDAR
+""".replace("\n", "\r\n")
+
+
+@respx.mock
+def test_calendar_with_one_pasted_link(client):
+    ical_link._kept.clear()
+    respx.get(LINK).respond(text=ICS)
+    reply = client.post("/v1/apps/calendar/connect", json={"link": f" {LINK} "})
+    assert reply.status_code == 200
+    assert _app(client, "calendar")["connected"]
+    assert client.post("/v1/apps/calendar/test").json() == {"works": True}
+
+    lines = live.read_calendar_link(NOW.astimezone(ZoneInfo("Europe/Oslo")))
+    assert lines == [
+        "Monday 28 December, 15:00 to 16:00: Dentist, with a very long name "
+        "at Main Street 1",
+        "Thursday 31 December, 11:00 to 11:30: Standup moved",
+        "Friday 01 January, all day: Birthday",
+        "Monday 04 January, 09:00 to 09:30: Standup",
+    ]
+    client.delete("/v1/apps/calendar")
+    assert not _app(client, "calendar")["connected"]
+
+
+@pytest.mark.parametrize(
+    "link, hint",
+    [
+        ("https://evil.example/calendar/ical/a/private-b/basic.ics", "not the right"),
+        ("https://calendar.google.com/calendar/embed?src=me", "different Google link"),
+        (LINK.replace("private-abc", "public"), "public address"),
+        ("", "not the right link"),
+    ],
+)
+def test_wrong_calendar_links_are_explained(client, link, hint):
+    reply = client.post("/v1/apps/calendar/connect", json={"link": link})
+    assert reply.status_code == 400
+    assert hint in reply.json()["detail"]
+
+
+@respx.mock
+def test_calendar_link_google_does_not_know(client):
+    ical_link._kept.clear()
+    respx.get(LINK).respond(404)
+    reply = client.post("/v1/apps/calendar/connect", json={"link": LINK})
+    assert "Copy it again" in reply.json()["detail"]
+    assert "private-abc" not in reply.text

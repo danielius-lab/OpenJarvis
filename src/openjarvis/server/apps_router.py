@@ -44,6 +44,7 @@ class ConnectApp(BaseModel):
     password: str = ""
     token: str = ""
     location: str = ""
+    link: str = ""
     client_id: str = ""
     client_secret: str = ""
 
@@ -82,6 +83,7 @@ def _status(request: Request, origin: str) -> list[Dict[str, Any]]:
             "ready": oauth.get_client_credentials(_google_provider()) is not None,
             "redirect_uri": _public_origin(request, origin) + _CALLBACK,
         },
+        {"id": "calendar", "connected": bool(live.calendar_link())},
         {"id": "gmail", "connected": live.gmail_imap().is_connected()},
         {"id": "github", "connected": live.github().is_connected()},
         {"id": "weather", "connected": live.weather_place() is not None},
@@ -102,6 +104,8 @@ def _connect(app_id: str, body: ConnectApp) -> None:
         if not secret or secret.endswith(".apps.googleusercontent.com"):
             raise ValueError("Please paste the Client secret too.")
         oauth.save_client_credentials(_google_provider(), client_id, secret)
+    elif app_id == "calendar":
+        live.save_calendar_link(body.link)
     elif app_id == "gmail":
         # Google shows the app password in groups with spaces.
         password = "".join(body.password.split())
@@ -152,6 +156,7 @@ async def try_app(app_id: str):
     """Read from a connected app once, to show that it really works."""
     now = datetime.now().astimezone()
     readers: Dict[str, Callable] = {
+        "calendar": live.read_calendar_link,
         "gmail": live.read_imap_mail,
         "github": live.read_github,
         "weather": live.read_weather,
@@ -192,12 +197,18 @@ def disconnect_app(app_id: str):
     """Forget the sign-in of an app."""
     if app_id == "google":
         provider = _google_provider()
-        pair = oauth.get_client_credentials(provider)
+        pair, signed_in = (
+            oauth.get_client_credentials(provider),
+            live.google_connected(),
+        )
         for filename in provider.credential_files:
             oauth.delete_tokens(str(oauth._CONNECTORS_DIR / filename))
-        # Keep the one-time setup, so signing in again is one click.
-        if pair:
+        # Keep the setup, so signing in again is one click. Pressed once more,
+        # without being signed in, the setup goes too.
+        if pair and signed_in:
             oauth.save_client_credentials(provider, *pair)
+    elif app_id == "calendar":
+        oauth.delete_tokens(live.saved_file("calendar_link"))
     elif app_id == "gmail":
         live.gmail_imap().disconnect()
     elif app_id == "github":

@@ -1,14 +1,12 @@
 import { apiFetch } from './api';
 
-export type AppId = 'google' | 'gmail' | 'github' | 'weather';
+export type AppId = 'google' | 'calendar' | 'gmail' | 'github' | 'weather';
 
 export interface AppStatus {
   id: AppId;
   connected: boolean;
   /** Google only: the one-time setup is done, so signing in is possible. */
   ready?: boolean;
-  /** Google only: the address Google has to send the sign-in back to. */
-  redirect_uri?: string;
 }
 
 export interface AppsStatus {
