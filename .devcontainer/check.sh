@@ -12,6 +12,13 @@ if curl -fsS -o /dev/null "$api/health" 2>/dev/null; then
 else
     echo "Jarvis:       NOT running"
 fi
+hearing="$(curl -s -m 90 "$api/v1/speech/health")"
+if [[ "$hearing" == *'"available":true'* ]]; then
+    echo "Hearing:      works"
+else
+    echo "Hearing:      NOT working. ${hearing:-No answer.}"
+fi
+echo "Free space:   $(df -h --output=avail /workspaces 2>/dev/null | tail -1 | tr -d ' ')"
 if [[ -z "${GROQ_API_KEY:-}" ]]; then
     echo "Online brain: NO KEY. Add the Codespaces secret GROQ_API_KEY with access"
     echo "              to this repository, then stop and reopen the codespace."

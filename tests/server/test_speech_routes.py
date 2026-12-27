@@ -494,3 +494,40 @@ def test_groq_alone_is_enough_to_hear(app_with_speech, monkeypatch):
     # Without permission to go online there is nothing left to hear with.
     files = {"file": ("a.webm", b"sound", "audio/webm")}
     assert client.post("/v1/speech/transcribe", files=files).status_code == 501
+
+
+def test_hearing_that_failed_at_startup_comes_back(app_with_speech, monkeypatch):
+    from openjarvis.server import api_routes
+    from openjarvis.speech import _discovery
+
+    backend = app_with_speech.state.speech_backend
+    app_with_speech.state.speech_backend = None
+    app_with_speech.state.config = object()
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    answers = [None, backend]
+    calls = []
+
+    def discover(config, problems):
+        calls.append(config)
+        found = answers.pop(0)
+        if found is None:
+            problems.append("faster-whisper: file is missing")
+        return found
+
+    monkeypatch.setattr(_discovery, "get_speech_backend", discover)
+    client = TestClient(app_with_speech)
+    for _ in range(2):  # The second probe comes too soon to try again.
+        health = client.get("/v1/speech/health").json()
+        assert health == {
+            "available": False,
+            "reason": "faster-whisper: file is missing",
+        }
+    assert len(calls) == 1
+    files = {"file": ("a.webm", b"sound", "audio/webm")}
+    failed = client.post("/v1/speech/transcribe", files=files)
+    assert "file is missing" in failed.json()["detail"]
+
+    monkeypatch.setattr(api_routes, "_SPEECH_RETRY_SECONDS", 0.0)
+    app_with_speech.state.speech_retry_at = 0.0
+    assert client.get("/v1/speech/health").json()["available"] is True
+    assert _transcribe(client) == "Hello world"
