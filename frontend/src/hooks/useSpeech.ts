@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
+import { useAppStore } from '../lib/store';
 import { createPauseDetector, setMicLevel } from '../lib/talk';
 
 /**
@@ -126,7 +127,11 @@ export function useSpeech() {
         chunksRef.current = [];
 
         try {
-          const result = await transcribeAudio(blob, undefined, HEARING);
+          const result = await transcribeAudio(blob, undefined, {
+            ...HEARING,
+            // Choosing a local model keeps the recordings private as well.
+            online: useAppStore.getState().selectedModel.startsWith('groq/'),
+          });
           setState('idle');
           resolve(result.text);
         } catch (err) {
