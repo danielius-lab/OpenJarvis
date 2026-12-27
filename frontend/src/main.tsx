@@ -7,6 +7,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
 import { initApiBase } from './lib/api';
 import { initAnalytics } from './lib/analytics';
+import { isTauri } from './lib/api';
+import { watchForUpdates } from './lib/page-update';
 import './index.css';
 
 function applyTheme() {
@@ -25,6 +27,7 @@ function applyTheme() {
 }
 
 applyTheme();
+if (!isTauri()) watchForUpdates();
 
 // Fetch the API base URL from the Tauri backend before rendering.
 // This ensures JARVIS_PORT is defined in one place (the Rust backend).

@@ -11,7 +11,10 @@ exec 9>"$OPENJARVIS_HOME/autoupdate.lock"
 flock -n 9 || exit 0
 
 failed="${1:-}"
+failed_at=$SECONDS
 while true; do
+    # A failure may have been a network problem, so try again after a while.
+    ((SECONDS - failed_at < 600)) || failed=""
     if git fetch -q origin main 9>&-; then
         built="$(cat "$OPENJARVIS_HOME/built-commit" 2>/dev/null)"
         target="$(git rev-parse HEAD origin/main | tr '\n' ' ')"
@@ -23,9 +26,9 @@ while true; do
             if bash .devcontainer/update.sh 9>&-; then
                 failed=""
             else
-                # Do not repeat a failing build until something changes.
+                # Do not repeat a failing build all the time.
                 failed="$(git rev-parse HEAD origin/main | tr '\n' ' ')"
-                echo "$(date): update failed, waiting for the next change"
+                echo "$(date): update failed, trying again in 10 minutes"
             fi
             # The update may have replaced this script.
             exec 9>&-

@@ -162,6 +162,7 @@ export function InputArea() {
     resetStream();
   }, [resetStream]);
 
+  // A spoken message never uses tools: they are too slow for a conversation.
   const sendMessage = useCallback(async (spoken = '') => {
     const content = `${input} ${spoken}`.trim();
     if (!content || streamState.isStreaming) return;
@@ -376,7 +377,7 @@ export function InputArea() {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools, spoken: spoken !== '' },
+        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools && spoken === '', spoken: spoken !== '' },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
@@ -658,7 +659,7 @@ export function InputArea() {
               color: useTools ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
             }}
             title={useTools
-              ? 'Web & tools: on. Jarvis can search the web, but answers slowly'
+              ? 'Web & tools: on. Jarvis can search the web for typed messages, but answers slowly'
               : 'Web & tools: off. Jarvis answers faster from what he knows'}
           >
             <Wrench size={12} />
