@@ -11,6 +11,12 @@
     "OPENJARVIS_HOME": "/workspaces/.openjarvis",
     "OLLAMA_MODELS": "/workspaces/.ollama-models"
   },
+  "secrets": {
+    "GROQ_API_KEY": {
+      "description": "Optional: lets Jarvis think online with Groq, which is much faster.",
+      "documentationUrl": "https://console.groq.com/keys"
+    }
+  },
   "postCreateCommand": "bash .devcontainer/setup.sh",
   "postStartCommand": "bash .devcontainer/start.sh",
   // Forwarded ports are private by default. Keep this one private: the server

@@ -395,7 +395,7 @@ export function CommandPalette() {
                         </span>
                       )}
                     </button>
-                    {model.owned_by !== 'litellm' && (
+                    {model.owned_by !== 'litellm' && model.owned_by !== 'groq' && (
                       <button
                         onClick={() => handleDelete(model.id)}
                         disabled={isDeleting}

@@ -61,6 +61,18 @@ def _to_messages(chat_messages) -> list[Message]:
     return messages
 
 
+_WAKE_LINE = re.compile(r"\bwake up\W+dadd(?:y\W?s|ies|y is) home\b", re.I)
+_WAKE_REPLY = (
+    "Welcome home, sir. I am awake and at your service. What shall we do first?"
+)
+
+
+def _is_wake_line(messages) -> bool:
+    """Whether the last message is the line from the film."""
+    last = messages[-1] if messages else None
+    return last is not None and bool(_WAKE_LINE.search(last.content or ""))
+
+
 _SPOKEN_STYLE = (
     "You are speaking out loud with the user in a live conversation. Reply like a "
     "calm, polite, quick-witted butler, in one or two short sentences, the first "
@@ -199,8 +211,17 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         agent is not None
         and not request_body.tools
         and request_body.use_tools
+        and not (request_body.stream and _is_wake_line(request_body.messages))
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
+    local_model = getattr(request.app.state, "model", "") or ""
+    if (
+        model.startswith("groq/")
+        and local_model
+        and (use_server_agent or request_body.tools or not request_body.stream)
+    ):
+        # Only plain streamed chat goes online; tools and agents stay local.
+        model = request_body.model = local_model
 
     # Inject memory context into messages before dispatching
     config = getattr(request.app.state, "config", None)
@@ -351,6 +372,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             app_config=config,
             bus=getattr(request.app.state, "bus", None),
             memory_service=getattr(request.app.state, "memory_service", None),
+            local_model=local_model,
         )
 
     # Non-streaming: use agent if available, otherwise direct engine call.
@@ -1051,6 +1073,15 @@ async def _handle_stream_tools(
     )
 
 
+# How long the online model may take to begin before the local one takes over.
+_ONLINE_START_SECONDS = 8.0
+
+
+def _online_token_limit(req: ChatCompletionRequest) -> int:
+    """Groq counts the requested maximum against its per-minute limit."""
+    return min(req.max_tokens, 512 if req.spoken else 2048)
+
+
 async def _handle_stream(
     engine,
     model: str,
@@ -1061,6 +1092,7 @@ async def _handle_stream(
     app_config=None,
     bus=None,
     memory_service=None,
+    local_model: str = "",
 ):
     """Stream response using SSE format.
 
@@ -1071,7 +1103,11 @@ async def _handle_stream(
     """
     import time
 
-    from openjarvis.server.cloud_router import stream_cloud, stream_local
+    from openjarvis.server.cloud_router import (
+        get_provider,
+        stream_cloud,
+        stream_local,
+    )
 
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
@@ -1111,6 +1147,39 @@ async def _handle_stream(
         )
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
+        async def wake_reply():
+            yield _WAKE_REPLY
+
+        async def groq_or_local():
+            """Use Groq, or the local model when Groq does not answer."""
+            nonlocal actual_telemetry_engine
+            tokens = stream_cloud(
+                model, messages, req.temperature, _online_token_limit(req)
+            )
+            try:
+                first = await asyncio.wait_for(anext(tokens), _ONLINE_START_SECONDS)
+            except Exception as exc:
+                if not local_model:
+                    raise
+                logging.getLogger("openjarvis.server").warning(
+                    "Groq did not answer (%s: %s); using %s instead",
+                    type(exc).__name__,
+                    exc,
+                    local_model,
+                )
+                actual_telemetry_engine = "ollama"
+                async for token in engine.stream(
+                    messages,
+                    model=local_model,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                ):
+                    yield token
+                return
+            yield first
+            async for token in tokens:
+                yield token
+
         try:
             # Cloud models → direct cloud API (reads keys from disk).
             # Local models → engine.stream() first so mock engines work in
@@ -1118,7 +1187,11 @@ async def _handle_stream(
             # mis-route the request to a cloud backend (MultiEngine routing
             # confusion), which is detected by checking the routed engine's
             # is_cloud attribute.
-            if use_cloud:
+            if _is_wake_line(req.messages):
+                token_iter = wake_reply()
+            elif use_cloud and get_provider(model) == "groq":
+                token_iter = groq_or_local()
+            elif use_cloud:
                 token_iter = stream_cloud(
                     model, messages, req.temperature, req.max_tokens
                 )
@@ -1166,8 +1239,6 @@ async def _handle_stream(
         except Exception as exc:
             # Surface errors as a content chunk so the frontend can
             # display them instead of silently failing.
-            import logging
-
             logging.getLogger("openjarvis.server").error(
                 "Stream error: %s",
                 exc,
@@ -1255,7 +1326,12 @@ async def list_models(request: Request) -> ModelListResponse:
     configured LiteLLM engine remain here because LiteLLM owns their routing
     and may use provider-qualified IDs that resemble OpenRouter IDs.
     """
-    from openjarvis.server.cloud_router import is_cloud_model, list_local_models
+    from openjarvis.server.cloud_router import (
+        GROQ_MODEL,
+        has_groq_key,
+        is_cloud_model,
+        list_local_models,
+    )
 
     # Prefer engine.list_models() so mock engines work in tests.
     # Filter out direct-cloud model IDs that may appear via MultiEngine, but
@@ -1287,12 +1363,18 @@ async def list_models(request: Request) -> ModelListResponse:
     if active_model and active_model in model_ids:
         model_ids = [active_model] + [m for m in model_ids if m != active_model]
 
+    # First, so the chat page picks it by default once a key is configured.
+    if has_groq_key():
+        model_ids = [GROQ_MODEL, *model_ids]
+
     return ModelListResponse(
         data=[
             ModelObject(
                 id=mid,
                 owned_by=(
-                    _engine_key_for_model(engine, mid)
+                    "groq"
+                    if mid == GROQ_MODEL
+                    else _engine_key_for_model(engine, mid)
                     if _engine_key_for_model(engine, mid) in ("litellm", "nim")
                     else "openjarvis"
                 ),

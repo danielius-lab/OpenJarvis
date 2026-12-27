@@ -680,7 +680,8 @@ export function LaunchWizard({
   const [launching, setLaunching] = useState(false);
   const [recommendedModel, setRecommendedModel] = useState('');
   const [availableTools, setAvailableTools] = useState<ToolInfo[]>([]);
-  const models = useAppStore((s) => s.models);
+  // The online chat model cannot run agents.
+  const models = useAppStore((s) => s.models).filter((m) => m.owned_by !== 'groq');
   const fieldId = useId();
 
   useEffect(() => {

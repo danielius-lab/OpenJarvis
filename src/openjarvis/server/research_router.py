@@ -586,7 +586,10 @@ async def research(req: ResearchRequest, request: Request) -> StreamingResponse:
             active_engine=active_engine,
             active_engine_key=active_engine_key,
             active_model=active_model,
-            request_model=req.model or "",
+            # The online chat model cannot run the research tools.
+            request_model=""
+            if (req.model or "").startswith("groq/")
+            else req.model or "",
         ),
         media_type="text/event-stream",
         headers={
