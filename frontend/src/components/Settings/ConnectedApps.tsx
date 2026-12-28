@@ -130,7 +130,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : 'This did not 
 function CalendarForm({ busy, connect }: { busy: boolean; connect: (link: string) => void }) {
   const [email, setEmail] = useState('');
   const [opened, setOpened] = useState(false);
-  const [byHand, setByHand] = useState(false);
+  const [pasted, setPasted] = useState('');
   const [problem, setProblem] = useState('');
   const page = calendarPage(email);
 
@@ -145,8 +145,7 @@ function CalendarForm({ busy, connect }: { busy: boolean; connect: (link: string
     try {
       text = await navigator.clipboard.readText();
     } catch {
-      setByHand(true);
-      setProblem('Your browser did not let Jarvis paste. Click the box below and press Ctrl+V.');
+      setProblem('Your browser did not let Jarvis paste. Click the box above and press Ctrl+V.');
       return;
     }
     take(text);
@@ -180,39 +179,41 @@ function CalendarForm({ busy, connect }: { busy: boolean; connect: (link: string
         </form>
       ) : (
         <>
-          <p>Google opened in a new tab. Log in if it asks. Then scroll down to this box and press the copy button:</p>
-          <div className="p-3 rounded-lg" style={inputStyle} aria-hidden="true">
-            <div>Secret address in iCal format</div>
-            <div className="flex items-center justify-between mt-1">
-              <span>••••••••••••••••</span>
-              <span className="p-1.5 rounded-full" style={{ border: '2px solid var(--color-accent)', color: 'var(--color-accent)' }}>
-                <Copy size={14} />
-              </span>
-            </div>
-          </div>
-          <p>Come back here and press:</p>
-          <div className="flex gap-2 flex-wrap">
-            <button type="button" className={button} style={strong} disabled={busy} onClick={() => void paste()}>Paste and connect</button>
-            <button type="button" className={button} style={plain} disabled={busy} onClick={() => { setOpened(false); setProblem(''); }}>Open Google again</button>
-          </div>
-          {problem && <p role="alert" style={{ color: 'var(--color-error)' }}>{problem}</p>}
-          {byHand && (
-            <label>
-              Paste the link here
+          <p>Google opened in a new tab. Log in if it asks.</p>
+          <ol className="list-decimal pl-5 flex flex-col gap-3">
+            <li>
+              <b>In the Google tab:</b> scroll down to the words <b>Secret address in iCal format</b> and press the copy
+              button{' '}
+              <Copy size={14} className="inline align-text-bottom" style={{ color: 'var(--color-accent)' }} aria-hidden="true" /> next
+              to them.
+            </li>
+            <li>
+              <b>Back here:</b> press <b>Paste and connect</b>, or click the box and press Ctrl+V.
               <input
                 type="text"
                 name="jarvis-calendar-link"
+                aria-label="Calendar link"
+                placeholder="Paste the link here"
                 autoComplete="off"
-                value=""
+                value={pasted}
                 disabled={busy}
-                onChange={(e) => take(e.target.value)}
+                onChange={(e) => {
+                  setPasted(e.target.value);
+                  if (e.target.value.trim()) take(e.target.value);
+                  else setProblem('');
+                }}
                 className={inputClass}
                 style={inputStyle}
               />
-            </label>
-          )}
+            </li>
+          </ol>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className={button} style={strong} disabled={busy} onClick={() => void paste()}>Paste and connect</button>
+            <button type="button" className={button} style={plain} disabled={busy} onClick={() => { setOpened(false); setPasted(''); setProblem(''); }}>Open Google again</button>
+          </div>
+          {problem && <p role="alert" style={{ color: 'var(--color-error)' }}>{problem}</p>}
           <p style={{ color: 'var(--color-text-tertiary)' }}>
-            Can't see the box? Click your name on the left, under Settings for my calendars. The link opens your calendar,
+            Can't find those words in Google? Click your name on the left, under Settings for my calendars. The link opens your calendar,
             so do not send it to anybody.
           </p>
         </>
