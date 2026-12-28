@@ -229,6 +229,63 @@ def test_weather_in_any_city(client):
     assert "No place called Qwertyville was found" in lost
 
 
+@respx.mock
+def test_biggest_place_and_whether_it_is_sure():
+    def found(*places):
+        respx.get("https://geocoding-api.open-meteo.com/v1/search").respond(
+            json={
+                "results": [
+                    {
+                        "name": n,
+                        "country": c,
+                        "population": p,
+                        "latitude": 1,
+                        "longitude": 1,
+                    }
+                    for n, c, p in places
+                ]
+            }
+        )
+
+    found(("London", "Canada", 400_000), ("London", "United Kingdom", 8_900_000))
+    place = live.find_place("London")
+    assert (place["name"], place["sure"]) == ("London, United Kingdom", True)
+    found(("Florida", "Colombia", 58_000), ("Florida", "Uruguay", 32_000))
+    assert not live.find_place("Florida")["sure"]
+    found(("Nida", "Lithuania", 1_500), ("Nidadavole", "India", 43_000))
+    place = live.find_place("Nida")
+    assert (place["name"], place["sure"]) == ("Nida, Lithuania", True)
+
+
+@respx.mock
+def test_second_weather_service():
+    respx.get(url__startswith="https://geocoding-api.open-meteo.com/").respond(429)
+    hour = {"chanceofrain": "70", "weatherDesc": [{"value": "Light rain "}]}
+    respx.get("https://wttr.in/London").respond(
+        json={
+            "nearest_area": [
+                {
+                    "areaName": [{"value": "London"}],
+                    "country": [{"value": "United Kingdom"}],
+                }
+            ],
+            "current_condition": [{"temp_C": "8", "weatherDesc": [{"value": "Mist"}]}],
+            "weather": [
+                {
+                    "date": "2026-12-28",
+                    "mintempC": "4",
+                    "maxtempC": "9",
+                    "hourly": [hour],
+                }
+            ],
+        }
+    )
+    assert live.read_weather(NOW, "London") == [
+        "Now in London, United Kingdom: 8 degrees Celsius, mist",
+        "Monday 28 December: light rain, 4 to 9 degrees, 70 percent chance of rain",
+    ]
+
+
 @pytest.mark.parametrize(
     "question, place",
     [
@@ -243,6 +300,9 @@ def test_weather_in_any_city(client):
         ("What's the weather forecast for Monday?", ""),
         ("Jarvis, weather please", ""),
         ("Do I need an umbrella today?", ""),
+        ("What is the weather forecast in fucking Florida?", "Florida"),
+        ("Weather in Paris, Texas?", "Paris, Texas"),
+        ("Weather in London, please", "London"),
     ],
 )
 def test_place_in(question, place):
@@ -304,6 +364,17 @@ def test_a_failing_app_is_explained(client):
         (["What is an email?"], []),
         (["Weather forecast in London"], ["weather"]),
         (["Can you write an email to my boss?"], []),
+        (["What was the war in 1944?"], []),
+        (["What colors are in a rainbow?"], []),
+        (["Who is Edward Snowden?"], []),
+        (["What was the weather on D-Day?"], []),
+        (["When is the next Champions League event?"], []),
+        (["What events are on in London today?"], []),
+        (["Weather in London", "And who is the president?"], []),
+        (["How hot is it in Dubai?"], ["weather"]),
+        (["Will it rain tomorrow?"], ["weather"]),
+        (["Any events today?"], ["calendar"]),
+        (["What tasks do I have?"], ["tasks"]),
         ([], []),
     ],
 )

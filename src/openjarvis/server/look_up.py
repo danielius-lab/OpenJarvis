@@ -18,7 +18,9 @@ logger = logging.getLogger(__name__)
 LOOK_UP_RULES = (
     "You are connected to the internet through your tools. For news, sports, prices, "
     "people in office, opening hours, anything recent, or anything you are not sure "
-    "of, use a tool instead of saying that you cannot know. Always give an answer."
+    "of, use a tool instead of saying that you cannot know. History, science and "
+    "other settled facts you know well need no tool. Questions are often spoken and "
+    "misheard, so go with the most likely meaning. Always give an answer."
 )
 
 TOOLS: List[Dict[str, Any]] = [
@@ -29,7 +31,16 @@ TOOLS: List[Dict[str, Any]] = [
             "description": "The weather now and for the next days in any city.",
             "parameters": {
                 "type": "object",
-                "properties": {"city": {"type": "string"}},
+                "properties": {
+                    "city": {
+                        "type": "string",
+                        "description": (
+                            "City, then its state or country, such as Miami, "
+                            "Florida. For a whole state or country, its best "
+                            "known city."
+                        ),
+                    }
+                },
                 "required": ["city"],
             },
         },
@@ -51,20 +62,39 @@ TOOLS: List[Dict[str, Any]] = [
     },
 ]
 
-_SECONDS = 10.0
+_SECONDS = 9.0
+# When a second search engine joins in, if the first has not answered yet.
+_SECOND_ENGINE_SECONDS = 3.0
 _MAX_CHARS = 3000
 
 
-def _search(query: str) -> str:
+def _search(query: str, engine: str | None = None) -> str:
     from openjarvis.tools.web_search import WebSearchTool
 
-    result = WebSearchTool(max_results=4).execute(query=query)
-    if not result.success or not result.content.strip():
+    result = WebSearchTool(max_results=4, engine=engine).execute(query=query)
+    found = result.content.strip()
+    if not result.success or not found or found.startswith("No results"):
         raise RuntimeError("no results")
     # The addresses only cost reading time.
     text = re.sub(r"^Source: .*\n", "", result.content, flags=re.M)
     parts = [part.strip()[:800] for part in text.split("\n\n---\n\n")]
     return "\n\n".join(parts)[:_MAX_CHARS]
+
+
+async def _search_everywhere(query: str) -> str:
+    """The first engine that finds something wins; a stuck one is not waited for."""
+    running = {asyncio.ensure_future(asyncio.to_thread(_search, query))}
+    done, _ = await asyncio.wait(running, timeout=_SECOND_ENGINE_SECONDS)
+    if not done or next(iter(done)).exception():
+        running.add(
+            asyncio.ensure_future(asyncio.to_thread(_search, query, "duckduckgo"))
+        )
+    for finished in asyncio.as_completed(running):
+        try:
+            return await finished
+        except Exception as exc:
+            logger.warning("A search engine failed: %s", type(exc).__name__)
+    raise RuntimeError("no results")
 
 
 def _weather(city: str, now: datetime) -> str:
@@ -89,7 +119,7 @@ class LookUps:
             if name == "get_weather":
                 work = asyncio.to_thread(_weather, str(values["city"]), self.now)
             elif name == "search_web":
-                work = asyncio.to_thread(_search, str(values["query"]))
+                work = _search_everywhere(str(values["query"]))
             else:
                 return "There is no such tool."
             text = await asyncio.wait_for(work, _SECONDS)
