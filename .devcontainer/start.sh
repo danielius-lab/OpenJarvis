@@ -19,6 +19,14 @@ wait_for() {
     return 1
 }
 
+# Merged changes install themselves; does nothing if already watching. Runs at
+# the end even when something below fails, because an update may be the cure.
+watch_for_updates() {
+    setsid nohup bash .devcontainer/autoupdate.sh \
+        >>"$OPENJARVIS_HOME/update.log" 2>&1 </dev/null &
+}
+[[ "${1:-}" == "--ollama-only" ]] || trap watch_for_updates EXIT
+
 if ! curl -fsS -o /dev/null http://127.0.0.1:11434/api/version 2>/dev/null; then
     # Never unload the model: loading it again can take a minute.
     OLLAMA_KEEP_ALIVE=-1 setsid nohup ollama serve >"$OPENJARVIS_HOME/ollama.log" 2>&1 </dev/null &
@@ -48,10 +56,6 @@ warm_up() {
 }
 export -f warm_up
 setsid nohup bash -c warm_up >/dev/null 2>&1 </dev/null &
-
-# Merged changes install themselves; does nothing if already watching.
-setsid nohup bash .devcontainer/autoupdate.sh \
-    >>"$OPENJARVIS_HOME/update.log" 2>&1 </dev/null &
 
 echo "Jarvis is ready on port 8000 (see the Ports tab)."
 if [[ -n "${CODESPACE_NAME:-}" ]]; then

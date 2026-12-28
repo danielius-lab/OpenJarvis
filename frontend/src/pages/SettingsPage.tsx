@@ -1,5 +1,6 @@
 import { Section, SettingRow } from '../components/Settings/parts';
 import { ConnectedApps, GroqRow } from '../components/Settings/ConnectedApps';
+import { UpdateStatus } from '../components/Settings/UpdateStatus';
 import { JarvisVoiceControls } from '../components/Settings/JarvisVoiceControls';
 import { browserVoiceSupported } from '../lib/browser-voice';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -439,6 +440,8 @@ export function SettingsPage() {
         </header>
 
         <div className="flex flex-col gap-4">
+          {!desktop && <UpdateStatus />}
+
           {/* Appearance */}
           <Section title="Appearance">
             <SettingRow label="Theme" description="Choose how OpenJarvis looks">
