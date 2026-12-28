@@ -15,7 +15,8 @@ failed_at=$SECONDS
 while true; do
     # A failure may have been a network problem, so try again after a while.
     ((SECONDS - failed_at < 600)) || failed=""
-    if git fetch -q origin main 9>&-; then
+    # A connection that hangs must not stop the watching for good.
+    if timeout 60 git fetch -q origin main 9>&-; then
         built="$(cat "$OPENJARVIS_HOME/built-commit" 2>/dev/null)"
         target="$(git rev-parse HEAD origin/main | tr '\n' ' ')"
         if [[ "$target" != "$failed" ]] && {

@@ -12,6 +12,8 @@ fi
 
 # Restart from the new copy after pulling; bash must not read a changing file.
 if [[ "${1:-}" != "--pulled" ]]; then
+    # Building the page rewrites this tracked file, which could block the pull.
+    git checkout -q -- frontend/tsconfig.tsbuildinfo || true
     if ! git pull --no-rebase --no-edit origin main; then
         git merge --abort 2>/dev/null || true
         echo "Could not combine main with the edits in this codespace." >&2
