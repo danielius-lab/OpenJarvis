@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Bell, CalendarDays, CloudSun, KeyRound, Mail, type LucideIcon } from 'lucide-react';
+import { Bell, CalendarDays, CloudSun, Copy, KeyRound, Mail, type LucideIcon } from 'lucide-react';
 import {
   connectApp,
   disconnectApp,
@@ -10,6 +10,7 @@ import {
   type AppsStatus,
   type AppStatus,
 } from '../../lib/apps-api';
+import { calendarPage, findCalendarLink } from '../../lib/calendar-link';
 import { Section, SettingRow } from './parts';
 
 interface Field {
@@ -32,9 +33,9 @@ const CARDS: AppCard[] = [
     id: 'calendar',
     name: 'Google Calendar',
     icon: CalendarDays,
-    about: 'Copy one link and paste it here.',
+    about: 'Log in to Google and press one copy button.',
     example: "What's on my calendar tomorrow?",
-    fields: [{ name: 'link', label: 'Paste the link here' }],
+    fields: [], // Has its own form: CalendarForm.
   },
   {
     id: 'gmail',
@@ -85,13 +86,7 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
 
 function Steps({ id }: { id: AppId }) {
   let steps: ReactNode[] = [];
-  if (id === 'calendar') {
-    steps = [
-      <>On a computer, open <Link href="https://calendar.google.com/calendar/r/settings">Google Calendar settings</Link>.</>,
-      <>On the left, under <b>Settings for my calendars</b>, click your name. Then click <b>Integrate calendar</b>.</>,
-      <>Next to <b>Secret address in iCal format</b>, press the copy button. Paste it below.</>,
-    ];
-  } else if (id === 'gmail') {
+  if (id === 'gmail') {
     steps = [
       <>Open <Link href="https://myaccount.google.com/apppasswords">Google app passwords</Link>. Type Jarvis and press <b>Create</b>.</>,
       <>Google shows 16 letters. Paste them below. Your normal password does not work here.</>,
@@ -114,9 +109,6 @@ function Steps({ id }: { id: AppId }) {
           <Link href="https://myaccount.google.com/signinoptions/twosv">2-Step Verification</Link>, then try step 1 again.
         </p>
       )}
-      {id === 'calendar' && (
-        <p className="mt-2">Anyone with this link can read your calendar, so do not send it to anybody.</p>
-      )}
     </div>
   );
 }
@@ -125,7 +117,109 @@ const button = 'px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabl
 const plain = { background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' };
 const strong = { background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: '1px solid var(--color-accent)' };
 
+const inputClass = 'block w-full mt-1 text-sm px-3 py-1.5 rounded-lg outline-none';
+const inputStyle = { background: 'var(--color-bg)', color: 'var(--color-text)', border: '1px solid var(--color-border)' };
+
 const message = (e: unknown) => (e instanceof Error ? e.message : 'This did not work. Try again.');
+
+/**
+ * Google lets only registered apps offer a plain "Sign in with Google", so this
+ * opens the one Google page with the calendar's secret link and takes it from
+ * the clipboard.
+ */
+function CalendarForm({ busy, connect }: { busy: boolean; connect: (link: string) => void }) {
+  const [email, setEmail] = useState('');
+  const [opened, setOpened] = useState(false);
+  const [byHand, setByHand] = useState(false);
+  const [problem, setProblem] = useState('');
+  const page = calendarPage(email);
+
+  const take = (text: string) => {
+    const link = findCalendarLink(text);
+    setProblem(link ? '' : 'That is not the calendar link. Press the copy button in Google again, then come back here.');
+    if (link) connect(link);
+  };
+
+  const paste = async () => {
+    let text: string;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      setByHand(true);
+      setProblem('Your browser did not let Jarvis paste. Click the box below and press Ctrl+V.');
+      return;
+    }
+    take(text);
+  };
+
+  return (
+    <div className="mt-3 p-3 rounded-lg text-xs flex flex-col gap-3" style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)' }}>
+      {!opened ? (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!page) return;
+            window.open(page, '_blank', 'noopener,noreferrer');
+            setOpened(true);
+          }}
+        >
+          <label>
+            Your Gmail address
+            <input
+              type="email"
+              name="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className={inputClass}
+              style={inputStyle}
+            />
+          </label>
+          <button type="submit" className={`${button} self-start`} style={strong} disabled={!page}>Log in to Google</button>
+        </form>
+      ) : (
+        <>
+          <p>Google opened in a new tab. Log in if it asks. Then scroll down to this box and press the copy button:</p>
+          <div className="p-3 rounded-lg" style={inputStyle} aria-hidden="true">
+            <div>Secret address in iCal format</div>
+            <div className="flex items-center justify-between mt-1">
+              <span>••••••••••••••••</span>
+              <span className="p-1.5 rounded-full" style={{ border: '2px solid var(--color-accent)', color: 'var(--color-accent)' }}>
+                <Copy size={14} />
+              </span>
+            </div>
+          </div>
+          <p>Come back here and press:</p>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className={button} style={strong} disabled={busy} onClick={() => void paste()}>Paste and connect</button>
+            <button type="button" className={button} style={plain} disabled={busy} onClick={() => { setOpened(false); setProblem(''); }}>Open Google again</button>
+          </div>
+          {problem && <p role="alert" style={{ color: 'var(--color-error)' }}>{problem}</p>}
+          {byHand && (
+            <label>
+              Paste the link here
+              <input
+                type="text"
+                name="jarvis-calendar-link"
+                autoComplete="off"
+                value=""
+                disabled={busy}
+                onChange={(e) => take(e.target.value)}
+                className={inputClass}
+                style={inputStyle}
+              />
+            </label>
+          )}
+          <p style={{ color: 'var(--color-text-tertiary)' }}>
+            Can't see the box? Click your name on the left, under Settings for my calendars. The link opens your calendar,
+            so do not send it to anybody.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
 
 function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: () => Promise<AppsStatus | null> }) {
   const [open, setOpen] = useState(false);
@@ -146,11 +240,11 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
     setBusy('');
   };
 
-  const save = async () => {
+  const save = async (entered = values) => {
     setBusy('Checking...');
     setNote(null);
     try {
-      await connectApp(card.id, values);
+      await connectApp(card.id, entered);
       setValues({});
       setOpen(false);
       await reload();
@@ -240,7 +334,11 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
         </div>
       </div>
 
-      {open && !app.connected && (
+      {open && !app.connected && card.id === 'calendar' && (
+        <CalendarForm busy={!!busy} connect={(link) => void save({ link })} />
+      )}
+
+      {open && !app.connected && card.id !== 'calendar' && (
         <form
           className="mt-3 p-3 rounded-lg"
           style={{ background: 'var(--color-bg-secondary)' }}
@@ -258,8 +356,8 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
                   autoComplete={f.secret ? 'new-password' : 'off'}
                   value={values[f.name] ?? ''}
                   onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
-                  className="block w-full mt-1 text-sm px-3 py-1.5 rounded-lg outline-none"
-                  style={{ background: 'var(--color-bg)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
+                  className={inputClass}
+                  style={inputStyle}
                 />
               </label>
             ))}
