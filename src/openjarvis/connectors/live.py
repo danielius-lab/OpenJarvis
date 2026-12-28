@@ -35,23 +35,42 @@ LIVE_RULES = (
 _MAX_ITEMS = 8
 _MAX_CHARS = 3500
 _TIMEOUT = 8.0
+# Shorter, so that there is time left to ask the second weather service.
+_WEATHER_TIMEOUT = 4.0
 
 _TOPICS = {
     "calendar": re.compile(
-        r"\b(calendar|schedule|agenda|meetings?|appointments?|events?|busy|my day"
-        r"|plans? (for )?(today|tonight|tomorrow|this week|the week))\b",
+        r"\b(calendar|agenda|meetings?|appointments?|my day"
+        r"|(?:my|our|do i have|have i|i have|i've|do we have|am i|are we)\b.*"
+        r"\b(?:schedule|events?|busy|plans?)"
+        r"|^\W*any (?:events?|plans?) (?:today|tonight|tomorrow|this week)(?=\W*$))\b",
         re.I,
     ),
-    "mail": re.compile(r"\b(e-?mails?|gmail|inbox|mails?)\b", re.I),
-    "tasks": re.compile(r"\b(to-?dos?|to do list|tasks?|reminders?)\b", re.I),
+    "mail": re.compile(r"\b(e-?mails?|my gmail|inbox|mails?)\b", re.I),
+    "tasks": re.compile(
+        r"\b(to-?dos?|to do list|reminders?"
+        r"|(?:my|our|do i have|have i|i have|any (?:open|new))\b.*\btasks?"
+        r"|tasks? (?:do i|i) have)\b",
+        re.I,
+    ),
     "github": re.compile(r"\b(github|git hub|pull requests?)\b", re.I),
     "weather": re.compile(
-        r"\b(weather|forecast|rain\w*|umbrella|snow\w*|sunny"
+        r"\b(weather|forecast"
         r"|temperature (outside|today|tonight|tomorrow|now|right now|in|is it)"
-        r"|(cold|hot|warm) (outside|today|tomorrow))\b",
+        r"|(cold|hot|warm) (outside|today|tomorrow|is it (in|outside|today))"
+        r"|(is it|will it|going to|gonna) (be )?(rain|snow|sunny)(ing|y)?"
+        r"|(rain|raining|snow|snowing|sunny) (today|tonight|tomorrow|this week|now)"
+        r"|umbrella (today|tonight|tomorrow|now)"
+        r"|(need|take|bring) (an|my) umbrella)\b",
         re.I,
     ),
 }
+# Only today's weather can be read: not that of D-Day, nor an economic forecast.
+_NOT_THE_FORECAST = re.compile(
+    r"\b(was|were|did|history|historical|why|1\d{3}|econom\w*|sales|stocks?|markets?"
+    r"|prices?|inflation|elections?|gdp|temperature in (space|the oven))\b",
+    re.I,
+)
 # "What is an email?" is not a question about the user's own mail.
 _PERSONAL = re.compile(
     r"\b(my|mine|i|i'm|i've|me|we|our|any|new|unread|latest|next|today|tonight"
@@ -80,6 +99,15 @@ _FOLLOW_UP = re.compile(
 )
 
 
+# "And who is the president?" starts like a follow-up, but is a new question.
+_NEW_QUESTION = re.compile(
+    r"\b(who|whose|why|where|which|how (?!about)\w+|what (?!about)\w+|what's"
+    r"|is|are|was|were|did)\b",
+    re.I,
+)
+_FROM_WHOM = re.compile(r"\bfrom (?:who|whom|when)\b|\b(?:i|my)\b", re.I)
+
+
 def topics_for(questions: Sequence[str]) -> List[str]:
     """Which apps the last of *questions* is about.
 
@@ -92,19 +120,28 @@ def topics_for(questions: Sequence[str]) -> List[str]:
     if _HELP.match(last):
         return []
     found = [name for name, words in _TOPICS.items() if words.search(last)]
+    if "weather" in found and _NOT_THE_FORECAST.search(last):
+        found.remove("weather")
     if not _PERSONAL.search(last):
         found = [name for name in found if name == "weather"]
     if found:
         return found
-    if len(last.split()) <= 6 and _FOLLOW_UP.match(last):
+    if (
+        len(last.split()) <= 6
+        and _FOLLOW_UP.match(last)
+        and (_FROM_WHOM.search(last) or not _NEW_QUESTION.search(last))
+    ):
         return topics_for(questions[:-1])
     return []
 
 
 _NAME = r"[^\W\d_a-z][\w'\u2019.-]*(?:\s+[^\W\d_a-z][\w'\u2019.-]*)*"
 _PLACES = (
-    # "the weather in London", also "in new york" when it is typed quickly
-    re.compile(rf"\b(?:[Ii]n|[Ff]or|[Oo]f|[Aa]t|[Nn]ear)\s+(?:the\s+)?({_NAME})"),
+    # "the weather in London", also "in Paris, Texas"
+    re.compile(
+        rf"\b(?:[Ii]n|[Ff]or|[Oo]f|[Aa]t|[Nn]ear)\s+(?:the\s+)?"
+        rf"({_NAME}(?:,\s*{_NAME})?)"
+    ),
     re.compile(rf"\b(?:[Ww]eather|[Ff]orecast)\s+({_NAME})"),
     re.compile(rf"({_NAME})\s+(?:[Ww]eather|[Ff]orecast)\b"),
     re.compile(rf"^\W*(?:[Aa]nd|[Ww]hat about|[Hh]ow about)\s+({_NAME})"),
@@ -113,6 +150,9 @@ _PLACES = (
         re.I,
     ),
     re.compile(r"^\W*(?:and|what about|how about)\s+(?:in\s+)?([a-z][a-z' -]+)", re.I),
+)
+_SWEARING = re.compile(
+    r"\b(?:(?:mother)?fuck(?:ing|in|in')|freaking|god ?damn|damn|bloody)\s+", re.I
 )
 _NOT_PLACES = re.compile(
     r"\b(?:today|tonight|tomorrow|now|right|this|next|on|at|like|be|going|please|will"
@@ -129,11 +169,11 @@ def place_in(questions: Sequence[str]) -> str:
     """The city that a weather question names, or ""."""
     if not questions:
         return ""
-    last = questions[-1]
+    last = _SWEARING.sub("", questions[-1])
     for words in _PLACES:
         for match in words.finditer(last):
             place = _NOT_PLACES.sub("", match[1])
-            place = re.sub(r"['\u2019]s?$", "", place.strip(" .-")).strip()
+            place = re.sub(r"['\u2019]s?$", "", place.strip(" ,.-")).strip()
             if len(place) > 1:
                 return place
     # "And tomorrow?" is still about the city asked for before.
@@ -197,24 +237,46 @@ def weather_place() -> Optional[Dict[str, Any]]:
     return place if place and "latitude" in place else None
 
 
-def find_place(name: str) -> Optional[Dict[str, Any]]:
-    """Look up a city by name."""
+def _spellings(name: str) -> List[str]:
+    """Ways to ask for *name*: "Paris France" is only found as "Paris, France"."""
+    if "," in name:
+        city, _, region = (part.strip() for part in name.partition(","))
+        return [f"{city}, {region}", city] if region else [city]
     words = name.split()
-    # "Paris France" is not found as one name, but "Paris" is.
-    for tried in (" ".join(words[:n]) for n in range(len(words), 0, -1)):
+    tried = [name]
+    for n in range(len(words) - 1, 0, -1):
+        first, rest = " ".join(words[:n]), " ".join(words[n:])
+        tried += [f"{first}, {rest}", first]
+    return tried
+
+
+def find_place(name: str) -> Optional[Dict[str, Any]]:
+    """Look up a city by name; of several with one name, the biggest.
+
+    ``sure`` tells whether that is clearly the one meant: "Florida" is also a
+    small town in Colombia.
+    """
+    for tried in _spellings(" ".join(name.split()[:5])):
         resp = httpx.get(
             "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": tried, "count": 1},
-            timeout=_TIMEOUT,
+            params={"name": tried, "count": 10},
+            timeout=_WEATHER_TIMEOUT,
         )
         resp.raise_for_status()
-        for place in resp.json().get("results") or []:
-            label = ", ".join(v for v in (place.get("name"), place.get("country")) if v)
-            return {
-                "name": label,
-                "latitude": place["latitude"],
-                "longitude": place["longitude"],
-            }
+        results = resp.json().get("results") or []
+        if not results:
+            continue
+        wanted = tried.partition(",")[0].casefold()
+        same = [p for p in results if p.get("name", "").casefold() == wanted]
+        place = max(same or results[:1], key=lambda p: p.get("population") or 0)
+        label = ", ".join(v for v in (place.get("name"), place.get("country")) if v)
+        return {
+            "name": label,
+            "latitude": place["latitude"],
+            "longitude": place["longitude"],
+            "sure": (place.get("population") or 0) >= 100_000
+            or len({p.get("country") for p in same}) == 1,
+        }
     return None
 
 
@@ -222,9 +284,10 @@ def save_weather_place(name: str) -> None:
     """Look up the place called *name* and remember it."""
     if not name.strip():
         raise ValueError("Please type a city.")
-    place = find_place(name.replace(",", " "))
+    place = find_place(name)
     if place is None:
         raise ValueError("This city was not found. Check the spelling.")
+    place.pop("sure", None)
     oauth.save_tokens(saved_file("weather_place"), place)
 
 
@@ -460,11 +523,75 @@ _SKIES = {
 def read_weather(now: datetime, city: str = "") -> List[str]:
     """Weather in *city*, or in the saved one, now and for the next days.
 
-    In Celsius, from Open-Meteo, which needs no key.
+    In Celsius. The first service needs no key but limits each address, and
+    codespaces share theirs, so there is a second one.
     """
-    place = find_place(city.replace(",", " ")) if city else weather_place()
-    if place is None:
-        return [f"No place called {city or 'that'} was found. Ask which city is meant."]
+    saved = None if city else weather_place()
+    try:
+        place = find_place(city) if city else saved
+        if place is not None:
+            return _open_meteo(place)
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        logger.warning("Open-Meteo failed (%s); trying wttr.in", type(exc).__name__)
+        where = f"{saved['latitude']},{saved['longitude']}" if saved else city
+        return _wttr(where, saved["name"] if saved else "")
+    return [f"No place called {city or 'that'} was found. Ask which city is meant."]
+
+
+def weather_facts(questions: Sequence[str], now: datetime) -> str:
+    """The weather for the last question, or "" unless the place is clear.
+
+    Then the online model, which knows where Florida is, asks for it itself.
+    """
+    city = place_in(questions)
+    try:
+        if city:
+            place = find_place(city)
+            if place is None or not place["sure"]:
+                return ""
+            lines = _open_meteo(place)
+        elif weather_place():
+            lines = read_weather(now)
+        else:
+            return ""
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        logger.warning("Could not read the weather: %s", type(exc).__name__)
+        return ""
+    listed = "\n".join(f"- {line}" for line in lines)
+    return f"It is {now:%A %d %B, %H:%M}.\n\nWeather:\n{listed}"
+
+
+def _wttr(where: str, name: str = "") -> List[str]:
+    """The weather from wttr.in, for a name or for coordinates."""
+    resp = httpx.get(
+        f"https://wttr.in/{quote(where, safe=',')}",
+        params={"format": "j1"},
+        timeout=_WEATHER_TIMEOUT,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if not name:
+        # Its own name for the area is that of a district, such as "Strand".
+        name = f"{where}, {data['nearest_area'][0]['country'][0]['value']}"
+    current = data["current_condition"][0]
+    lines = [
+        f"Now in {name}: {current['temp_C']} degrees Celsius, "
+        f"{current['weatherDesc'][0]['value'].strip().lower()}"
+    ]
+    for day in data["weather"]:
+        hours = day["hourly"]
+        rain = max(int(hour["chanceofrain"]) for hour in hours)
+        sky = hours[len(hours) // 2]["weatherDesc"][0]["value"].strip().lower()
+        lines.append(
+            f"{datetime.fromisoformat(day['date']):%A %d %B}: {sky}, "
+            f"{day['mintempC']} to {day['maxtempC']} degrees, "
+            f"{rain} percent chance of rain"
+        )
+    return lines
+
+
+def _open_meteo(place: Dict[str, Any]) -> List[str]:
+    """The weather from Open-Meteo."""
     resp = httpx.get(
         "https://api.open-meteo.com/v1/forecast",
         params={
@@ -476,7 +603,7 @@ def read_weather(now: datetime, city: str = "") -> List[str]:
             "timezone": "auto",
             "forecast_days": 7,
         },
-        timeout=_TIMEOUT,
+        timeout=_WEATHER_TIMEOUT,
     )
     resp.raise_for_status()
     data = resp.json()

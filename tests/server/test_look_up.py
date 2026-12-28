@@ -81,7 +81,7 @@ def test_plain_question_is_one_request(groq):
 
 
 def test_searches_and_answers(groq, monkeypatch):
-    def search(query):
+    def search(query, engine=None):
         import time
 
         time.sleep(0.2)
@@ -106,7 +106,7 @@ def test_weather_tool(groq, monkeypatch):
 
 
 def test_failed_search_still_gets_an_answer(groq, monkeypatch):
-    def broken(query):
+    def broken(query, engine=None):
         raise RuntimeError
 
     monkeypatch.setattr(look_up, "_search", broken)
@@ -115,15 +115,99 @@ def test_failed_search_still_gets_an_answer(groq, monkeypatch):
     assert "did not work" in groq.sent[1]["messages"][-1]["content"]
 
 
-def test_garbled_tool_call_is_asked_again_without_tools(groq):
+def test_garbled_tool_call_goes_to_the_next_model_then_without_tools(groq):
     bad = "data: " + json.dumps({"error": {"code": "tool_use_failed"}}) + "\n\n"
     for first in (400, bad):
         assert groq([first, _chunk(content="Hello.")]) == "Hello."
+        assert groq.sent[-1]["model"] == "openai/gpt-oss-20b"
+        assert groq([first, first, 429, _chunk(content="Hi.")]) == "Hi."
         assert "tools" not in groq.sent[-1]
+        assert look_up.LOOK_UP_RULES not in json.dumps(groq.sent[-1]["messages"])
+
+
+@pytest.mark.parametrize("problem", [429, 503, ""])
+def test_another_model_answers_when_the_first_cannot(groq, problem):
+    assert groq([problem, problem, _chunk(content="Yes.")]) == "Yes."
+    assert [r["model"] for r in groq.sent] == [
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
+    ]
+
+
+def test_a_refused_key_is_not_tried_again(groq):
+    assert groq([401]) == "local answer"
+
+
+def test_after_two_look_ups_the_answer_is_asked_as_plain_text(groq, monkeypatch):
+    monkeypatch.setattr(look_up, "_search", lambda query, engine=None: "Real won 2-1")
+    look = _calls("search_web", query="x")
+    assert groq([look, look, _chunk(content="Real.")]).endswith("Real.")
+    asked = groq.sent[-1]["messages"]
+    assert [m["role"] for m in asked] == ["system", "user"]
+    assert "Real won 2-1" in asked[-1]["content"]
+
+
+def test_he_never_stays_silent(groq, monkeypatch):
+    async def nothing(self, messages, **kwargs):
+        return
+        yield
+
+    async def broken(self, messages, **kwargs):
+        raise RuntimeError
+        yield
+
+    for local in (nothing, broken):
+        monkeypatch.setattr(Local, "stream", local)
+        assert groq([401]) == routes._NO_ANSWER
+
+
+def test_long_conversation_is_shortened():
+    system = {"role": "system", "content": "s"}
+    old = [{"role": "user", "content": "x" * 1000} for _ in range(20)]
+    last = {"role": "user", "content": "y" * 9000}
+    assert cloud_router._recent([system, *old, last]) == [system, last]
+    assert len(cloud_router._recent([system, *old])) == 7
+
+
+def test_second_search_engine_joins_when_the_first_is_stuck(groq, monkeypatch):
+    import time
+
+    def search(query, engine=None):
+        if engine is None:
+            time.sleep(0.5)
+            raise RuntimeError
+        return f"found by {engine}"
+
+    monkeypatch.setattr(look_up, "_SECOND_ENGINE_SECONDS", 0.05)
+    monkeypatch.setattr(look_up, "_search", search)
+    groq([_calls("search_web", query="x"), _chunk(content="Ok.")])
+    assert "found by duckduckgo" in groq.sent[-1]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("sure", [True, False])
+def test_weather_needs_no_second_request_when_the_place_is_clear(
+    groq, monkeypatch, sure
+):
+    place = {"name": "London", "latitude": 1, "longitude": 1, "sure": sure}
+    monkeypatch.setattr(live, "find_place", lambda name: place)
+    monkeypatch.setattr(live, "_open_meteo", lambda place: ["Now in London: rain"])
+    groq([_chunk(content="Rain.")], text="What is the weather in London?")
+    request = groq.sent[0]
+    assert ("Now in London" in request["messages"][-1]["content"]) is sure
+    assert request["tools"]
+
+
+def test_local_brain_gets_the_weather_too(groq, monkeypatch):
+    place = {"name": "Florida", "latitude": 1, "longitude": 1, "sure": False}
+    monkeypatch.setattr(live, "find_place", lambda name: place)
+    monkeypatch.setattr(live, "_open_meteo", lambda place: ["Now in Florida: sun"])
+    assert groq([401], text="Weather in Florida?") == "local answer"
+    assert "Now in Florida" in groq.engine.asked[-1].content
 
 
 def test_local_brain_gets_what_was_found(groq, monkeypatch):
-    monkeypatch.setattr(look_up, "_search", lambda query: "Real won 2-1")
+    monkeypatch.setattr(look_up, "_search", lambda query, engine=None: "Real won 2-1")
     answer = groq([_calls("search_web", query="x"), 429])
     assert answer.endswith("local answer")
     assert "Real won 2-1" in groq.engine.asked[-1].content

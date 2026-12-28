@@ -129,24 +129,37 @@ def _add_look_up_rules(messages: list[Message]) -> list[Message]:
     return [Message(role=Role.SYSTEM, content=LOOK_UP_RULES), *messages]
 
 
-async def _live_app_facts(messages, app_config) -> tuple[str, str]:
-    """What the user's apps say about the question, or a ready answer instead."""
+async def _live_app_facts(messages, app_config, online=False) -> tuple[str, str, bool]:
+    """What the user's apps say about the question, or a ready answer instead.
+
+    The last value tells whether anything private may be in it. An *online* model
+    finds the weather itself when it is not clear which place is meant.
+    """
     questions = [m.content for m in messages if m.role == "user" and m.content]
     try:
-        from openjarvis.connectors.live import live_facts, missing_app, topics_for
+        from openjarvis.connectors.live import (
+            live_facts,
+            missing_app,
+            topics_for,
+            weather_facts,
+        )
 
-        if not topics_for(questions):
-            return "", ""
+        topics = topics_for(questions)
+        if not topics:
+            return "", "", False
+        now = _local_now(app_config)
+        if online and topics == ["weather"]:
+            return await asyncio.to_thread(weather_facts, questions, now), "", False
         reply = await asyncio.to_thread(missing_app, questions)
         if reply:
-            return "", reply
-        now = _local_now(app_config)
-        return await asyncio.to_thread(live_facts, questions, now), ""
+            return "", reply, False
+        facts = await asyncio.to_thread(live_facts, questions, now)
+        return facts, "", bool(facts) and topics != ["weather"]
     except Exception:
         logging.getLogger("openjarvis.server").warning(
             "Reading the connected apps failed", exc_info=True
         )
-        return "", ""
+        return "", "", False
 
 
 def _add_live_facts(messages: list[Message], facts: str) -> list[Message]:
@@ -1146,9 +1159,10 @@ async def _handle_stream_tools(
 
 
 # How long the online model may take to begin before the local one takes over.
-_ONLINE_START_SECONDS = 8.0
+_ONLINE_START_SECONDS = 12.0
 # The same once it is searching the internet.
-_LOOK_UP_SECONDS = 20.0
+_LOOK_UP_SECONDS = 25.0
+_NO_ANSWER = "Sorry, I could not get an answer just now. Please ask me again."
 
 
 def _online_token_limit(req: ChatCompletionRequest) -> int:
@@ -1191,9 +1205,16 @@ async def _handle_stream(
     # Someone else's email must not be able to send the user's data into a web
     # search, so there is no looking up once the apps have been read.
     look_ups_allowed = False
+    facts = ""
+    # Route directly to the right backend — bypasses engine routing entirely
+    # so broken MultiEngine state can never misdirect requests.
+    use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
+    use_groq = use_cloud and get_provider(model) == "groq"
     if not fixed_reply:
-        facts, fixed_reply = await _live_app_facts(req.messages, app_config)
-        look_ups_allowed = not facts
+        facts, fixed_reply, private = await _live_app_facts(
+            req.messages, app_config, online=use_groq
+        )
+        look_ups_allowed = not private
         if facts:
             messages = _add_live_facts(messages, facts)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
@@ -1205,9 +1226,6 @@ async def _handle_stream(
             query_text = _m.content
             break
 
-    # Route directly to the right backend — bypasses engine routing entirely
-    # so broken MultiEngine state can never misdirect requests.
-    use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
     telemetry_engine = (
         "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
     )
@@ -1276,13 +1294,34 @@ async def _handle_stream(
                 known = messages
                 if look_ups and look_ups.found:
                     known = _add_live_facts(messages, "\n\n".join(look_ups.found))
-                async for token in engine.stream(
-                    known,
-                    model=local_model,
-                    temperature=req.temperature,
-                    max_tokens=req.max_tokens,
-                ):
-                    yield token
+                elif not facts:
+                    # The local model cannot look up the weather by itself.
+                    late_facts, reply, _ = await _live_app_facts(
+                        req.messages, app_config
+                    )
+                    if reply:
+                        yield reply
+                        return
+                    if late_facts:
+                        known = _add_live_facts(messages, late_facts)
+                said_something = False
+                try:
+                    async for token in engine.stream(
+                        known,
+                        model=local_model,
+                        temperature=req.temperature,
+                        max_tokens=req.max_tokens,
+                    ):
+                        said_something = said_something or bool(token.strip())
+                        yield token
+                except Exception:
+                    if said_something:
+                        raise
+                    logging.getLogger("openjarvis.server").warning(
+                        "%s did not answer either", local_model, exc_info=True
+                    )
+                if not said_something:
+                    yield _NO_ANSWER
                 return
             yield first
             async for token in tokens:
@@ -1297,7 +1336,7 @@ async def _handle_stream(
             # is_cloud attribute.
             if fixed_reply:
                 token_iter = ready_reply()
-            elif use_cloud and get_provider(model) == "groq":
+            elif use_groq:
                 token_iter = groq_or_local()
             elif use_cloud:
                 token_iter = stream_cloud(
