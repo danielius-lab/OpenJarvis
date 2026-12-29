@@ -66,3 +66,39 @@ def test_settings_survive_a_restart_and_a_broken_file(clap, tmp_path):
 
 def test_program_names_match_with_or_without_exe(clap):
     assert clap.program_name(" CS2.exe ") == clap.program_name("cs2") == "cs2"
+
+
+class Only:
+    """Stands in for the Windows locks: another copy already runs."""
+
+    def __init__(self):
+        self.did = []
+
+    def claim(self):
+        return False
+
+    def ask_to_show(self):
+        self.did.append("show")
+
+    def replace(self):
+        self.did.append("replace")
+        return False
+
+
+@pytest.mark.parametrize(
+    ("kept", "arguments", "did"),
+    [
+        ("same", [], ["show"]),
+        ("same", ["--quiet"], []),
+        ("older", [], ["replace"]),
+    ],
+)
+def test_second_start(clap, tmp_path, monkeypatch, kept, arguments, did):
+    text = SCRIPT.read_text() if kept == "same" else "older"
+    (tmp_path / "jarvis-clap.pyw").write_text(text)
+    only = Only()
+    monkeypatch.setattr(clap, "HOME", tmp_path)
+    monkeypatch.setattr(clap, "OnlyCopy", lambda: only)
+    monkeypatch.setattr("sys.argv", ["jarvis-clap.pyw", *arguments])
+    clap.main()
+    assert only.did == did
