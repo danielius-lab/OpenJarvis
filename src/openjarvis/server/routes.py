@@ -34,6 +34,7 @@ from openjarvis.server.models import (
     UsageInfo,
 )
 from openjarvis.server.sse_keepalive import with_keepalive
+from openjarvis.server.think import needs_thought
 
 router = APIRouter()
 
@@ -80,9 +81,12 @@ def _is_wake_line(messages) -> bool:
     return last is not None and bool(_WAKE_LINE.fullmatch(last.content or ""))
 
 
+_SPOKEN_LENGTH = "in one or two short sentences"
+# For questions that need thought: two sentences are too few for good advice.
+_SPOKEN_LENGTH_FULL = "in three to six short sentences"
 _SPOKEN_STYLE = (
     "You are speaking out loud with the user in a live conversation. Reply like a "
-    "calm, polite, quick-witted butler, in one or two short sentences, the first "
+    f"calm, polite, quick-witted butler, {_SPOKEN_LENGTH}, the first "
     "one only a few words long. Use plain "
     "words only: no lists, no formatting, no emoji. Always answer in English, "
     "because your voice only speaks English. Write units and symbols as words, "
@@ -127,6 +131,27 @@ def _add_look_up_rules(messages: list[Message]) -> list[Message]:
         text = f"{messages[0].text}\n\n{LOOK_UP_RULES}"
         return [replace(messages[0], content=text), *messages[1:]]
     return [Message(role=Role.SYSTEM, content=LOOK_UP_RULES), *messages]
+
+
+_SMART_RULES = (
+    "Work out what the user really wants, and answer that. Be specific: when they "
+    "ask for advice or a choice, pick one, and give the reason that decides it, "
+    "instead of listing general options. Use what you know about them when it "
+    "changes the answer, without repeating it back. Mention something important "
+    "they did not think of. When they are mistaken, say so kindly. Never invent "
+    "facts, names or numbers: when you are not sure, say so. Ask a question only "
+    "when the answer depends on it."
+)
+
+
+def _add_smart_rules(messages: list[Message], think: bool) -> list[Message]:
+    """What the online model can follow and the small local one cannot."""
+    if not messages or messages[0].role != Role.SYSTEM:
+        return [Message(role=Role.SYSTEM, content=_SMART_RULES), *messages]
+    text = messages[0].text
+    if think:
+        text = text.replace(_SPOKEN_LENGTH, _SPOKEN_LENGTH_FULL)
+    return [replace(messages[0], content=f"{text}\n\n{_SMART_RULES}"), *messages[1:]]
 
 
 _MEMORY_RULES = (
@@ -1180,13 +1205,22 @@ async def _handle_stream_tools(
 
 # How long the online model may take to begin before the local one takes over.
 _ONLINE_START_SECONDS = 12.0
+# The same for a question that he thinks about first.
+_THINK_SECONDS = 20.0
+# How long he may think before he says so out loud.
+_SILENT_THINK_SECONDS = 2.5
 # The same once it is searching the internet.
 _LOOK_UP_SECONDS = 25.0
 _NO_ANSWER = "Sorry, I could not get an answer just now. Please ask me again."
 
 
-def _online_token_limit(req: ChatCompletionRequest) -> int:
-    """Groq counts the requested maximum against its per-minute limit."""
+def _online_token_limit(req: ChatCompletionRequest, think: bool = False) -> int:
+    """Groq counts the requested maximum against its per-minute limit.
+
+    Thoughts count as well, so a question that needs them gets more room.
+    """
+    if think:
+        return 2560 if req.spoken else 3584
     return min(req.max_tokens, 512 if req.spoken else 2048)
 
 
@@ -1275,32 +1309,48 @@ async def _handle_stream(
             """Use Groq, or the local model when Groq does not answer."""
             nonlocal actual_telemetry_engine
             look_ups = LookUps(_local_now(app_config)) if look_ups_allowed else None
-            asked = _add_look_up_rules(messages) if look_ups else messages
+            think = needs_thought(query_text)
+            asked = _add_smart_rules(messages, think)
+            if look_ups:
+                asked = _add_look_up_rules(asked)
             tokens = stream_cloud(
                 model,
                 asked,
                 req.temperature,
-                _online_token_limit(req),
+                _online_token_limit(req, think),
                 look_ups=look_ups,
+                think=think,
             )
             answer = asyncio.ensure_future(anext(tokens))
+            start_seconds = _THINK_SECONDS if think else _ONLINE_START_SECONDS
             try:
+                waiting = {answer}
                 if look_ups:
                     looking = asyncio.ensure_future(look_ups.started.wait())
-                    await asyncio.wait(
-                        {answer, looking},
-                        timeout=_ONLINE_START_SECONDS,
+                    waiting.add(looking)
+                said_wait = False
+                if think and req.spoken:
+                    done, _ = await asyncio.wait(
+                        waiting,
+                        timeout=_SILENT_THINK_SECONDS,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
+                    if not done:
+                        said_wait = True
+                        yield "Let me think. "
+                await asyncio.wait(
+                    waiting,
+                    timeout=start_seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if look_ups:
                     looking.cancel()
                     if look_ups.started.is_set() and not answer.done():
-                        if req.spoken:
+                        if req.spoken and not said_wait:
                             # Something to hear while he is searching.
                             yield "Let me check. "
                         await asyncio.wait({answer}, timeout=_LOOK_UP_SECONDS)
-                first = await asyncio.wait_for(
-                    answer, 0.01 if look_ups else _ONLINE_START_SECONDS
-                )
+                first = await asyncio.wait_for(answer, 0.01)
             except Exception as exc:
                 if not local_model:
                     raise

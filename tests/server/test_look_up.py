@@ -119,7 +119,7 @@ def test_garbled_tool_call_goes_to_the_next_model_then_without_tools(groq):
     bad = "data: " + json.dumps({"error": {"code": "tool_use_failed"}}) + "\n\n"
     for first in (400, bad):
         assert groq([first, _chunk(content="Hello.")]) == "Hello."
-        assert groq.sent[-1]["model"] == "openai/gpt-oss-20b"
+        assert groq.sent[-1]["model"] == "qwen/qwen3.8-27b"
         assert groq([first, first, 429, _chunk(content="Hi.")]) == "Hi."
         assert "tools" not in groq.sent[-1]
         assert look_up.LOOK_UP_RULES not in json.dumps(groq.sent[-1]["messages"])
@@ -130,8 +130,8 @@ def test_another_model_answers_when_the_first_cannot(groq, problem):
     assert groq([problem, problem, _chunk(content="Yes.")]) == "Yes."
     assert [r["model"] for r in groq.sent] == [
         "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b",
         "qwen/qwen3.8-27b",
+        "openai/gpt-oss-20b",
     ]
 
 

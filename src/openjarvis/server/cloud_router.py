@@ -264,14 +264,21 @@ _GROQ_OPTIONS: dict[str, Any] = {"reasoning_effort": "low", "include_reasoning":
 # Free keys have a small limit per model, so another one still answers when the
 # first is used up. Tried in this order.
 _GROQ_BACKUPS: dict[str, dict[str, Any]] = {
-    "openai/gpt-oss-20b": _GROQ_OPTIONS,
     "qwen/qwen3.8-27b": {"reasoning_effort": "none"},
+    "openai/gpt-oss-20b": _GROQ_OPTIONS,
+}
+# For questions that need thought. The thoughts are asked for, and then ignored,
+# because a model that thinks in silence looks like one that does not answer.
+_GROQ_THINKERS: dict[str, dict[str, Any]] = {
+    "qwen/qwen3.8-27b": {"reasoning_effort": "medium", "reasoning_format": "parsed"},
+    "openai/gpt-oss-120b": {"reasoning_effort": "medium", "include_reasoning": True},
+    "openai/gpt-oss-20b": {"reasoning_effort": "medium", "include_reasoning": True},
 }
 # How long Groq may be silent before the next model is asked.
 _GROQ_SILENCE_SECONDS = 5.0
 _MAX_LOOK_UPS = 2
 # The free limit is 8000 tokens a minute, with the answer and any search results.
-_MAX_HISTORY = 12
+_MAX_HISTORY = 30
 _MAX_HISTORY_CHARS = 6000
 
 
@@ -315,11 +322,15 @@ async def _stream_groq(
     temperature: float,
     max_tokens: int,
     look_ups: LookUps | None,
+    think: bool = False,
 ) -> AsyncIterator[str]:
     """Answer with Groq, looking things up first when the model asks for it."""
     question = _recent(_to_openai_msgs(messages))
     history = list(question)
-    models = {model: _GROQ_BACKUPS.get(model, _GROQ_OPTIONS), **_GROQ_BACKUPS}
+    if think:
+        models = dict(_GROQ_THINKERS)
+    else:
+        models = {model: _GROQ_BACKUPS.get(model, _GROQ_OPTIONS), **_GROQ_BACKUPS}
 
     async def ask(
         asked: list[dict[str, Any]], calls: dict[int, dict[str, str]] | None
@@ -609,10 +620,12 @@ async def stream_cloud(
     temperature: float = 0.7,
     max_tokens: int = 1024,
     look_ups: LookUps | None = None,
+    think: bool = False,
 ) -> AsyncIterator[str]:
     """Stream tokens from a cloud provider for the given model.
 
-    With *look_ups*, Groq models may look things up before they answer.
+    With *look_ups*, Groq models may look things up before they answer. With
+    *think*, they take a moment to think first.
     """
     provider = get_provider(model)
 
@@ -669,6 +682,7 @@ async def stream_cloud(
             temperature,
             max_tokens,
             look_ups,
+            think,
         ):
             yield token
 
