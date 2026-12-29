@@ -49,6 +49,7 @@ class ClapDetector:
         """Sensitivity is 1 (low), 2 (normal) or 3 (high)."""
         self.min_level = {1: 2000, 2: 900, 3: 400}[sensitivity]
         self.shortest_clap = 2 if sensitivity == 3 else 3
+        self.level = 0.0  # Loudness of the latest block.
         self.floor = 100.0  # Loudness of the room.
         self.tail = 0.0  # How loud the echo of the last clap may still be.
         self.before = (0.0, 0.0)
@@ -66,7 +67,7 @@ class ClapDetector:
         steps = list(map(sub, block, [self.last, *block[:-1]]))
         self.last = block[-1]
         sharp = sum(map(mul, steps, steps))
-        level = math.sqrt(sharp / BLOCK)
+        level = self.level = math.sqrt(sharp / BLOCK)
         self.now += 1
         self.tail *= 0.93
 
@@ -159,7 +160,7 @@ class WaveHeader(ctypes.Structure):
 class Microphone:
     """The default microphone, through the sound system built into Windows."""
 
-    BUFFERS = 4
+    BUFFERS = 10  # A slow computer may be a second late.
     SAMPLES = BLOCK * 10  # 0.1 s
     DONE = 1
 
@@ -297,7 +298,7 @@ class JarvisWindow:
         self.api.EnumWindows.argtypes = [self.visitor, c_ssize_t]
         self.api.GetForegroundWindow.restype = c_void_p
         self.api.PostMessageW.argtypes = [c_void_p, c_uint32, c_void_p, c_void_p]
-        self.api.ShowWindow.argtypes = [c_void_p, c_int]
+        self.api.ShowWindowAsync.argtypes = [c_void_p, c_int]
         self.api.keybd_event.argtypes = [
             ctypes.c_ubyte,
             ctypes.c_ubyte,
@@ -360,7 +361,7 @@ class JarvisWindow:
             # Windows only lets the program with the latest key press do this.
             self._press_f24()
             if self.api.IsIconic(window):
-                self.api.ShowWindow(window, self.RESTORE)
+                self.api.ShowWindowAsync(window, self.RESTORE)
             self.api.SetForegroundWindow(window)
             time.sleep(0.3)
         if self.api.GetForegroundWindow() == window:
@@ -471,9 +472,21 @@ class Helper:
         self.paused = False
         self.playing = False
         self.microphone_ok = True
+        self.silent = False
+        self.loudest = 0.0  # Since the window last asked.
+        self.needed = 1.0  # As loud as a clap has to be.
         self.stopping = threading.Event()
         self.opening = threading.Lock()
-        self.messages = queue.Queue()
+        self.clapped_again = threading.Event()
+        self.messages = queue.Queue()  # Text, and whether to show it anywhere.
+
+    def say(self, text, important=False):
+        self.messages.put((text, important))
+
+    def take_loudest(self):
+        """How loud it was since the last call, where 1 can be a clap."""
+        loudest, self.loudest = self.loudest, 0.0
+        return loudest / self.needed
 
     def start(self):
         for work in (self._listen, self._watch_games):
@@ -487,6 +500,8 @@ class Helper:
             return "Paused."
         if not self.microphone_ok:
             return "I can't find a microphone."
+        if self.silent:
+            return "My microphone hears nothing at all."
         return "Listening. Clap twice."
 
     def _watch_games(self):
@@ -514,31 +529,50 @@ class Helper:
                 self._hear(microphone)
             except OSError:
                 self.stopping.wait(1)  # Unplugged: look again in a moment.
+            except Exception as error:  # Never go deaf without a word.
+                self.say(f"Listening went wrong: {error!r}", important=True)
+                self.stopping.wait(1)
             finally:
                 microphone.close()
 
     def _hear(self, microphone):
         level = self.settings.sensitivity
         detector = ClapDetector(level)
+        self.needed = detector.min_level
+        last_sound = time.monotonic()
         while not (self.paused or self.playing or self.stopping.is_set()):
             if level != self.settings.sensitivity:
                 return
             for block in microphone.read():
+                waiting = detector.first is not None
                 if detector.feed(block):
-                    self.messages.put("I heard two claps.")
+                    self.say("I heard two claps. Opening Jarvis...")
                     self.clapped()
+                elif detector.first is not None and not waiting:
+                    self.say("I heard one clap. Clap two times, quickly.")
+                self.loudest = max(self.loudest, detector.level)
+                # A real room always has some noise; a blocked one has none.
+                if detector.level > 0:
+                    last_sound = time.monotonic()
+            self.silent = time.monotonic() - last_sound > 5
 
     def clapped(self):
         threading.Thread(target=self._open_jarvis, daemon=True).start()
 
     def _open_jarvis(self):
-        if self.playing or not self.opening.acquire(blocking=False):
+        if self.playing:
+            return
+        if not self.opening.acquire(blocking=False):
+            self.clapped_again.set()
+            self.say("I am still opening Jarvis.", important=True)
             return
         try:
-            if not self.jarvis.call():
+            if self.jarvis.call():
+                self.say("Jarvis was already open. I called him.")
+            else:
                 self._open_new()
         except Exception as error:  # Shown to the user: there is no console.
-            self.messages.put(f"Could not open Jarvis: {error}")
+            self.say(f"Could not open Jarvis: {error}", important=True)
         finally:
             self.opening.release()
 
@@ -550,16 +584,20 @@ class Helper:
             return
         # His codespace is stopped. Opening its page starts it.
         os.startfile(page)
-        self.messages.put(
-            "Jarvis was off. I am starting him, this takes a few minutes."
+        self.say(
+            "Jarvis was off. I am starting him, this takes a few minutes.",
+            important=True,
         )
+        self.clapped_again.clear()
         for _ in range(self.WAKE_TRIES):
-            if self.stopping.wait(self.WAKE_PAUSE) or self.playing:
+            self.clapped_again.wait(self.WAKE_PAUSE)  # A clap tries at once.
+            self.clapped_again.clear()
+            if self.stopping.is_set() or self.playing:
                 return
             if self.jarvis.call() or self._try_open(15):
-                self.messages.put("Jarvis is awake.")
+                self.say("Jarvis is awake.")
                 return
-        self.messages.put("Jarvis did not start. Look at his GitHub page.")
+        self.say("Jarvis did not start. Look at his GitHub page.", important=True)
 
     def _try_open(self, seconds):
         """Open Jarvis and call him; False if he does not answer in time."""
@@ -573,6 +611,7 @@ class Helper:
             if self.jarvis.find():
                 time.sleep(1)  # Let the page load before the key press.
                 self.jarvis.call()
+                self.say("Jarvis is open.")
                 return True
             if self.jarvis.find_stopped():
                 break
@@ -631,7 +670,8 @@ class TrayIcon:
 
     MESSAGE = 0x8001
     CLICKS = (0x0202, 0x0205)  # Left and right button released.
-    ADD, DELETE = 0, 2
+    ADD, CHANGE, DELETE = 0, 1, 2
+    BALLOON = 0x10
 
     def __init__(self, clicked):
         self.clicked = clicked
@@ -645,6 +685,15 @@ class TrayIcon:
         if self.visible:
             self.visible = False
             self.shell.Shell_NotifyIconW(self.DELETE, byref(self.data))
+
+    def tell(self, text):
+        """Show a short message beside the clock."""
+        if not self.visible:
+            return
+        self.data.parts |= self.BALLOON
+        self.data.info_title, self.data.info = "Jarvis", text[:250]
+        self.shell.Shell_NotifyIconW(self.CHANGE, byref(self.data))
+        self.data.parts &= ~self.BALLOON
 
     def _run(self):
         try:
@@ -754,7 +803,18 @@ def show_window(helper, quiet, only):
     status = tk.Label(root, **{**style, "fg": accent, "font": ("Segoe UI", 14)})
     status.pack(fill="x")
     news = tk.Label(root, wraplength=300, justify="left", **{**style, "fg": faint})
-    news.pack(fill="x", pady=(2, 12))
+    news.pack(fill="x", pady=(2, 8))
+    # How loud it is now. A clap has to reach past the white line.
+    width, line = 300, 200
+    meter = tk.Canvas(root, width=width, height=10, bg="#1e293b", highlightthickness=0)
+    bar = meter.create_rectangle(0, 0, 0, 10, fill=accent, width=0)
+    meter.create_line(line, 0, line, 10, fill=text, width=2)
+    meter.pack(anchor="w")
+    tk.Label(
+        root,
+        text="A clap has to pass the white line.",
+        **{**style, "fg": faint, "font": ("Segoe UI", 9)},
+    ).pack(fill="x", pady=(2, 12))
 
     def pause():
         helper.paused = not helper.paused
@@ -852,9 +912,15 @@ def show_window(helper, quiet, only):
         if clicked.is_set() or only.asked_to_show():
             clicked.clear()
             show()
+        hidden = root.state() != "normal"
         while not helper.messages.empty():
-            news["text"] = helper.messages.get()
-        root.after(300, update)
+            news["text"], important = helper.messages.get()
+            if important and hidden:
+                icon.tell(news["text"])
+        # Square root: quiet sounds should still move the bar.
+        reach = min(width, line * math.sqrt(helper.take_loudest()))
+        meter.coords(bar, 0, 0, reach, 10)
+        root.after(300 if hidden else 100, update)
 
     update()
     if not quiet:

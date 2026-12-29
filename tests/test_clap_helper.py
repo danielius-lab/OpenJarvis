@@ -149,3 +149,45 @@ def test_one_clap_starts_a_stopped_jarvis(
     helper._open_jarvis()
     assert len(started) == woken
     assert page.windows == windows
+
+
+class Microphone:
+    """Gives prepared blocks, then ends the helper."""
+
+    def __init__(self, helper, blocks):
+        self.helper, self.blocks = helper, blocks
+
+    def read(self):
+        self.helper.stopping.set()
+        return self.blocks
+
+    def close(self):
+        pass
+
+
+def test_the_window_can_tell_what_was_heard(clap, tmp_path, monkeypatch):
+    helper = clap.Helper(clap.Settings(tmp_path / "none.json"), None)
+    monkeypatch.setattr(helper, "clapped", lambda: helper.say("opened"))
+    noise = random.Random(1)
+    quiet = [noise.randint(-20, 20) for _ in range(clap.BLOCK)]
+    burst = [
+        [int(noise.uniform(-1, 1) * 15000 * 0.7**i) for _ in quiet] for i in range(10)
+    ]
+    blocks = [quiet] * 60 + burst + [quiet] * 30 + burst + [quiet] * 40
+    helper._hear(Microphone(helper, blocks))
+    said = [helper.messages.get()[0] for _ in range(helper.messages.qsize())]
+    assert [text.split(".")[0] for text in said] == [
+        "I heard one clap",
+        "I heard two claps",
+        "opened",
+    ]
+    assert helper.take_loudest() > 1
+    assert helper.take_loudest() == 0
+
+
+def test_a_clap_while_he_is_starting_is_answered(clap, tmp_path):
+    helper = clap.Helper(clap.Settings(tmp_path / "none.json"), None)
+    helper.opening.acquire()
+    helper._open_jarvis()
+    assert helper.clapped_again.is_set()
+    assert helper.messages.get() == ("I am still opening Jarvis.", True)
