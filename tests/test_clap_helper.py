@@ -1,0 +1,68 @@
+"""The clap helper runs on Windows; what does not need Windows is tested here."""
+
+import importlib.machinery
+import importlib.util
+import random
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "frontend/src/clap/jarvis-clap.pyw"
+
+
+@pytest.fixture(scope="module")
+def clap():
+    loader = importlib.machinery.SourceFileLoader("jarvis_clap", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("jarvis_clap", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def count(clap, sounds, seconds=3.0):
+    """Claps heard in noise bursts given as (start, length, loudness)."""
+    noise = random.Random(1)
+    samples = [noise.randint(-20, 20) for _ in range(int(seconds * clap.RATE))]
+    for start, length, loudness in sounds:
+        first = int(start * clap.RATE)
+        for i in range(int(length * clap.RATE)):
+            fade = 0.05 ** (i / (length * clap.RATE))
+            samples[first + i] += int(noise.uniform(-1, 1) * loudness * fade)
+    detector = clap.ClapDetector()
+    blocks = range(0, len(samples), clap.BLOCK)
+    return sum(detector.feed(samples[i : i + clap.BLOCK]) for i in blocks)
+
+
+CLAP = (0.1, 15000)
+
+
+@pytest.mark.parametrize(
+    ("sounds", "heard"),
+    [
+        ([(1.0, *CLAP), (1.4, *CLAP)], 1),
+        ([(1.0, *CLAP)], 0),
+        ([(1.0, *CLAP), (2.2, *CLAP)], 0),
+        ([(0.5 + 0.3 * i, *CLAP) for i in range(6)], 0),  # Applause.
+        ([(1.0, 0.01, 15000), (1.3, 0.01, 15000)], 0),  # A double click.
+        ([(1.0, 0.1, 500), (1.4, 0.1, 500)], 0),  # Far too quiet.
+    ],
+)
+def test_only_two_claps_count(clap, sounds, heard):
+    assert count(clap, sounds) == heard
+
+
+def test_settings_survive_a_restart_and_a_broken_file(clap, tmp_path):
+    path = tmp_path / "settings.json"
+    settings = clap.Settings(path)
+    assert settings.games == ["cs2", "csgo"]
+    settings.games = ["dota2.exe"]
+    settings.sensitivity = 3
+    settings.save()
+    again = clap.Settings(path)
+    assert (again.games, again.sensitivity) == (["dota2.exe"], 3)
+    path.write_text("{broken")
+    assert clap.Settings(path).sensitivity == 2
+
+
+def test_program_names_match_with_or_without_exe(clap):
+    assert clap.program_name(" CS2.exe ") == clap.program_name("cs2") == "cs2"

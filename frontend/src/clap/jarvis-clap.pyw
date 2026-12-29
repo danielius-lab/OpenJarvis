@@ -1,0 +1,702 @@
+"""Jarvis clap helper for Windows: clap twice and Jarvis opens.
+
+One file without extra packages, run by Python from the Microsoft Store. It
+must stay a script: Smart App Control blocks unsigned programs, but not scripts
+run by a signed one. Sound is only measured for loudness, never saved or sent.
+"""
+
+import ctypes
+import json
+import math
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from array import array
+from ctypes import byref, c_int, c_ssize_t, c_uint16, c_uint32, c_void_p, sizeof
+from operator import mul, sub
+from pathlib import Path
+from urllib.parse import urlsplit
+
+JARVIS_URL = "__JARVIS_URL__"  # Filled in by the Settings page.
+HOME = Path.home() / "JarvisClap"
+TITLE = "Jarvis clap"
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_NAME = "JarvisClap"
+
+RATE = 16000
+BLOCK = RATE // 100  # 10 ms
+
+
+class ClapDetector:
+    """Finds two claps in 16 kHz sound, 10 ms at a time."""
+
+    # Times are in blocks. Measured on recorded claps, which fade in 40 to 140
+    # ms; mouse clicks and keys take 10 to 30 ms, and speech goes on.
+    LONGEST_CLAP = 20
+    SHORTEST_GAP = 15
+    LONGEST_GAP = 80
+    QUIET = 30  # Before and after: applause and talking go on.
+    FADED = 0.15
+    # Share of sharp sound. Claps have 0.7 or more, knocks and voices about 0.4.
+    SHARP = 0.6
+
+    def __init__(self, sensitivity=2):
+        """Sensitivity is 1 (low), 2 (normal) or 3 (high)."""
+        self.min_level = {1: 2000, 2: 900, 3: 400}[sensitivity]
+        self.shortest_clap = 2 if sensitivity == 3 else 3
+        self.floor = 100.0  # Loudness of the room.
+        self.tail = 0.0  # How loud the echo of the last clap may still be.
+        self.before = (0.0, 0.0)
+        self.last = 0
+        self.now = 0
+        self.onset = None  # Start of the loud sound being heard.
+        self.peak = self.sharp = self.whole = 0.0
+        self.first = self.second = None
+        self.first_peak = 0.0
+        self.last_sound = -1000  # Last loud moment that was not a clap.
+
+    def feed(self, block):
+        """Take one block; True once, when two claps were heard."""
+        # The difference between neighbours keeps the sharp part of a sound.
+        steps = list(map(sub, block, [self.last, *block[:-1]]))
+        self.last = block[-1]
+        sharp = sum(map(mul, steps, steps))
+        level = math.sqrt(sharp / BLOCK)
+        self.now += 1
+        self.tail *= 0.93
+
+        if self.onset is not None:
+            self.peak = max(self.peak, level)
+            self.sharp += sharp
+            self.whole += sum(map(mul, block, block))
+            if level < self.peak * self.FADED:
+                self._end_of_sound()
+            elif self.now - self.onset > self.LONGEST_CLAP:
+                self._reject()
+        else:
+            loud = level > max(self.min_level, self.floor * 6, self.tail)
+            # A clap comes out of nowhere; speech and music swell.
+            if loud and level > 3 * self.before[1]:
+                self.onset = self.now
+                self.peak = level
+                self.sharp = sharp
+                self.whole = sum(map(mul, block, block))
+            elif loud:
+                self._reject()
+            else:
+                pace = 0.01 if level > self.floor else 0.1
+                self.floor += (level - self.floor) * pace
+        self.before = (level, self.before[0])
+
+        if self.onset is not None:
+            return False
+        if self.second is not None:
+            if self.now - self.second > self.QUIET:
+                self._reject()
+                return True
+        elif self.first is not None and self.now - self.first > self.LONGEST_GAP:
+            self._reject()
+        return False
+
+    def _end_of_sound(self):
+        start, self.onset = self.onset, None
+        self.tail = self.peak * 0.4
+        long_enough = self.now - start >= self.shortest_clap
+        clap = long_enough and self.sharp >= self.SHARP**2 * self.whole
+        if not clap or self.second is not None:
+            self._reject()
+        elif self.first is None:
+            if start - self.last_sound > self.QUIET:
+                self.first, self.first_peak = start, self.peak
+            else:
+                self._reject()
+        # The same hands, so about as loud. Sooner than this it is an echo.
+        elif (
+            start - self.first >= self.SHORTEST_GAP
+            and self.first_peak / 4 < self.peak < self.first_peak * 4
+        ):
+            self.second = start
+        else:
+            self._reject()
+
+    def _reject(self):
+        self.onset = self.first = self.second = None
+        self.last_sound = self.now
+
+
+class WaveFormat(ctypes.Structure):
+    _pack_ = 2
+    _layout_ = "ms"
+    _fields_ = [
+        ("tag", c_uint16),
+        ("channels", c_uint16),
+        ("samples_per_second", c_uint32),
+        ("bytes_per_second", c_uint32),
+        ("block_align", c_uint16),
+        ("bits_per_sample", c_uint16),
+        ("extra", c_uint16),
+    ]
+
+
+class WaveHeader(ctypes.Structure):
+    _fields_ = [
+        ("data", c_void_p),
+        ("length", c_uint32),
+        ("recorded", c_uint32),
+        ("user", c_void_p),
+        ("flags", c_uint32),
+        ("loops", c_uint32),
+        ("next", c_void_p),
+        ("reserved", c_void_p),
+    ]
+
+
+class Microphone:
+    """The default microphone, through the sound system built into Windows."""
+
+    BUFFERS = 4
+    SAMPLES = BLOCK * 10  # 0.1 s
+    DONE = 1
+
+    def __init__(self):
+        self.api = ctypes.WinDLL("winmm")
+        self.api.waveInOpen.argtypes = [
+            c_void_p,
+            c_uint32,
+            c_void_p,
+            c_void_p,
+            c_void_p,
+            c_uint32,
+        ]
+        for name in ("PrepareHeader", "UnprepareHeader", "AddBuffer"):
+            getattr(self.api, "waveIn" + name).argtypes = [c_void_p, c_void_p, c_uint32]
+        for name in ("Start", "Reset", "Close"):
+            getattr(self.api, "waveIn" + name).argtypes = [c_void_p]
+        form = WaveFormat(1, 1, RATE, RATE * 2, 2, 16, 0)
+        self.device = c_void_p()
+        default = 0xFFFFFFFF
+        self._check(
+            self.api.waveInOpen(byref(self.device), default, byref(form), None, None, 0)
+        )
+        self.next = 0
+        self.last_sound = time.monotonic()
+        self.sounds = [(ctypes.c_int16 * self.SAMPLES)() for _ in range(self.BUFFERS)]
+        self.headers = [
+            WaveHeader(data=ctypes.addressof(sound), length=sizeof(sound))
+            for sound in self.sounds
+        ]
+        try:
+            for header in self.headers:
+                self._header_call("PrepareHeader", header)
+                self._header_call("AddBuffer", header)
+            self._check(self.api.waveInStart(self.device))
+        except OSError:
+            self.close()
+            raise
+
+    @staticmethod
+    def _check(result):
+        if result:
+            raise OSError(f"Microphone error {result}")
+
+    def _header_call(self, name, header):
+        call = getattr(self.api, "waveIn" + name)
+        self._check(call(self.device, byref(header), sizeof(WaveHeader)))
+
+    def read(self):
+        """Wait a moment, then give the 10 ms blocks heard since last time."""
+        time.sleep(0.1)
+        blocks = []
+        while self.headers[self.next].flags & self.DONE:
+            header, sound = self.headers[self.next], self.sounds[self.next]
+            self.last_sound = time.monotonic()
+            if header.recorded == sizeof(sound):
+                samples = array("h", bytes(sound)).tolist()
+                blocks += [
+                    samples[i : i + BLOCK] for i in range(0, self.SAMPLES, BLOCK)
+                ]
+            self._header_call("AddBuffer", header)
+            self.next = (self.next + 1) % self.BUFFERS
+        # An unplugged microphone goes silent without an error.
+        if time.monotonic() - self.last_sound > 3:
+            raise OSError("Microphone stopped")
+        return blocks
+
+    def close(self):
+        self.api.waveInReset(self.device)
+        for header in self.headers:
+            self.api.waveInUnprepareHeader(
+                self.device, byref(header), sizeof(WaveHeader)
+            )
+        self.api.waveInClose(self.device)
+
+
+class ProcessEntry(ctypes.Structure):
+    _fields_ = [
+        ("size", c_uint32),
+        ("usage", c_uint32),
+        ("id", c_uint32),
+        ("heap", c_void_p),
+        ("module", c_uint32),
+        ("threads", c_uint32),
+        ("parent", c_uint32),
+        ("priority", c_int),
+        ("flags", c_uint32),
+        ("name", ctypes.c_wchar * 260),
+    ]
+
+
+def running_programs():
+    """Names of the programs that run now, in small letters, without .exe."""
+    api = ctypes.WinDLL("kernel32")
+    api.CreateToolhelp32Snapshot.argtypes = [c_uint32, c_uint32]
+    api.CreateToolhelp32Snapshot.restype = c_void_p
+    api.Process32FirstW.argtypes = api.Process32NextW.argtypes = [c_void_p, c_void_p]
+    api.CloseHandle.argtypes = [c_void_p]
+    processes = 2
+    snapshot = api.CreateToolhelp32Snapshot(processes, 0)
+    entry = ProcessEntry(size=sizeof(ProcessEntry))
+    names = set()
+    more = api.Process32FirstW(snapshot, byref(entry))
+    while more:
+        names.add(program_name(entry.name))
+        more = api.Process32NextW(snapshot, byref(entry))
+    api.CloseHandle(snapshot)
+    return names
+
+
+def program_name(text):
+    return text.strip().lower().removesuffix(".exe")
+
+
+class JarvisWindow:
+    """Opens, finds and closes the Jarvis window."""
+
+    # In a window of its own the title is only the page's name. In a normal
+    # browser window the browser's name follows, and that one is left alone:
+    # closing it would close the user's other tabs too.
+    PAGE_TITLE = "OpenJarvis"
+    BROWSER_CLASS = "Chrome_WidgetWin_1"
+    KEY_F24 = 0x87  # On no keyboard, so it cannot get in the way.
+    KEY_UP = 2
+    CLOSE = 0x0010
+    RESTORE = 9
+
+    def __init__(self, url):
+        self.url = url
+        self.host = urlsplit(url).hostname or ""
+        self.api = ctypes.WinDLL("user32")
+        self.visitor = ctypes.WINFUNCTYPE(c_int, c_void_p, c_ssize_t)
+        self.api.EnumWindows.argtypes = [self.visitor, c_ssize_t]
+        self.api.GetForegroundWindow.restype = c_void_p
+        self.api.PostMessageW.argtypes = [c_void_p, c_uint32, c_void_p, c_void_p]
+        self.api.ShowWindow.argtypes = [c_void_p, c_int]
+        self.api.keybd_event.argtypes = [
+            ctypes.c_ubyte,
+            ctypes.c_ubyte,
+            c_uint32,
+            c_void_p,
+        ]
+        for name in ("GetClassNameW", "GetWindowTextW"):
+            getattr(self.api, name).argtypes = [c_void_p, ctypes.c_wchar_p, c_int]
+        for name in ("IsWindowVisible", "IsIconic", "SetForegroundWindow"):
+            getattr(self.api, name).argtypes = [c_void_p]
+
+    def _find(self, wanted):
+        found = []
+
+        def visit(window, _):
+            text = ctypes.create_unicode_buffer(256)
+            self.api.GetClassNameW(window, text, 256)
+            if text.value == self.BROWSER_CLASS and self.api.IsWindowVisible(window):
+                self.api.GetWindowTextW(window, text, 256)
+                if wanted(text.value):
+                    found.append(window)
+            return 1
+
+        self.api.EnumWindows(self.visitor(visit), 0)
+        return found
+
+    def find(self):
+        return self._find(lambda title: title == self.PAGE_TITLE)
+
+    def close(self):
+        for window in self.find():
+            self.api.PostMessageW(window, self.CLOSE, None, None)
+
+    def close_failed(self):
+        """Close the error page that stands where Jarvis should be."""
+        for window in self._find(
+            lambda title: title == self.host or title.startswith(self.host + "/")
+        ):
+            self.api.PostMessageW(window, self.CLOSE, None, None)
+
+    def _press_f24(self):
+        self.api.keybd_event(self.KEY_F24, 0, 0, None)
+        self.api.keybd_event(self.KEY_F24, 0, self.KEY_UP, None)
+
+    def call(self):
+        """Bring Jarvis to the front and tell the page to listen.
+
+        The key press also lets the page play sound, which browsers refuse
+        before any key or click.
+        """
+        windows = self.find()
+        if not windows:
+            return False
+        window = windows[0]
+        if self.api.GetForegroundWindow() != window:
+            # Windows only lets the program with the latest key press do this.
+            self._press_f24()
+            if self.api.IsIconic(window):
+                self.api.ShowWindow(window, self.RESTORE)
+            self.api.SetForegroundWindow(window)
+            time.sleep(0.3)
+        if self.api.GetForegroundWindow() == window:
+            self._press_f24()
+        return True
+
+    def open(self):
+        page = self.url + "/?clap=1"
+        browser = default_browser()
+        if browser:
+            subprocess.Popen([browser, f"--app={page}"])
+        else:
+            os.startfile(page)
+
+    def wake_page(self):
+        """The page that starts a sleeping codespace, or None elsewhere."""
+        end = "-8000.app.github.dev"
+        if not self.host.endswith(end):
+            return None
+        return f"https://{self.host.removesuffix(end)}.github.dev"
+
+
+def default_browser():
+    """Path of the default browser if it can open a window of its own.
+
+    Jarvis needs the browser in which the user is signed in.
+    """
+    import winreg
+
+    def read(root, key, name):
+        try:
+            with winreg.OpenKey(root, key) as opened:
+                return winreg.QueryValueEx(opened, name)[0]
+        except OSError:
+            return ""
+
+    choice = read(
+        winreg.HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations"
+        r"\https\UserChoice",
+        "ProgId",
+    )
+    programs = {
+        "ChromeHTML": "chrome.exe",
+        "MSEdge": "msedge.exe",
+        "BraveHTML": "brave.exe",
+    }
+    for start, program in programs.items():
+        if not choice.startswith(start):
+            continue
+        key = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{program}"
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            path = read(root, key, "").strip('"')
+            if path and os.path.exists(path):
+                return path
+    return None
+
+
+def set_autostart(on):
+    import winreg
+
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as key:
+        if on:
+            python = Path(sys.executable).with_name("pythonw.exe")
+            if not python.exists():
+                python = Path(sys.executable)
+            command = f'"{python}" "{HOME / "jarvis-clap.pyw"}" --quiet'
+            winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, command)
+        else:
+            try:
+                winreg.DeleteValue(key, AUTOSTART_NAME)
+            except FileNotFoundError:
+                pass
+
+
+class Settings:
+    """Choices kept between starts."""
+
+    def __init__(self, path):
+        self.path = path
+        self.sensitivity = 2
+        self.games = ["cs2", "csgo"]
+        self.autostart = True
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if saved.get("sensitivity") in (1, 2, 3):
+            self.sensitivity = saved["sensitivity"]
+        self.games = [str(game) for game in saved.get("games", self.games)]
+        self.autostart = bool(saved.get("autostart", True))
+
+    def save(self):
+        values = {k: v for k, v in vars(self).items() if k != "path"}
+        self.path.write_text(json.dumps(values, indent=2), encoding="utf-8")
+
+
+class Helper:
+    """Listens, watches for games and opens Jarvis; the window shows it."""
+
+    def __init__(self, settings, jarvis):
+        self.settings = settings
+        self.jarvis = jarvis
+        self.paused = False
+        self.playing = False
+        self.microphone_ok = True
+        self.stopping = threading.Event()
+        self.opening = threading.Lock()
+        self.messages = queue.Queue()
+
+    def start(self):
+        for work in (self._listen, self._watch_games):
+            threading.Thread(target=work, daemon=True).start()
+
+    @property
+    def status(self):
+        if self.playing:
+            return "Off while you play."
+        if self.paused:
+            return "Paused."
+        if not self.microphone_ok:
+            return "I can't find a microphone."
+        return "Listening. Clap twice."
+
+    def _watch_games(self):
+        while not self.stopping.wait(3):
+            names = {program_name(game) for game in self.settings.games} - {""}
+            playing = bool(names and names & running_programs())
+            if playing and not self.playing:
+                self.playing = True
+                self.jarvis.close()
+            self.playing = playing
+
+    def _listen(self):
+        while not self.stopping.is_set():
+            if self.paused or self.playing:
+                self.stopping.wait(0.5)
+                continue
+            try:
+                microphone = Microphone()
+            except OSError:
+                self.microphone_ok = False
+                self.stopping.wait(5)
+                continue
+            self.microphone_ok = True
+            try:
+                self._hear(microphone)
+            except OSError:
+                self.stopping.wait(1)  # Unplugged: look again in a moment.
+            finally:
+                microphone.close()
+
+    def _hear(self, microphone):
+        level = self.settings.sensitivity
+        detector = ClapDetector(level)
+        while not (self.paused or self.playing or self.stopping.is_set()):
+            if level != self.settings.sensitivity:
+                return
+            for block in microphone.read():
+                if detector.feed(block):
+                    self.messages.put("I heard two claps.")
+                    self.clapped()
+
+    def clapped(self):
+        threading.Thread(target=self._open_jarvis, daemon=True).start()
+
+    def _open_jarvis(self):
+        if self.playing or not self.opening.acquire(blocking=False):
+            return
+        try:
+            if not self.jarvis.call():
+                self._open_new()
+        except Exception as error:  # Shown to the user: there is no console.
+            self.messages.put(f"Could not open Jarvis: {error}")
+        finally:
+            self.opening.release()
+
+    def _open_new(self):
+        self.jarvis.open()
+        for _ in range(50):
+            time.sleep(0.5)
+            if self.playing:
+                self.jarvis.close()
+                return
+            if self.jarvis.find():
+                time.sleep(1)  # Let the page load before the key press.
+                self.jarvis.call()
+                return
+        # No Jarvis after 25 seconds: his codespace is probably asleep.
+        page = self.jarvis.wake_page()
+        if page:
+            self.jarvis.close_failed()
+            os.startfile(page)
+            self.messages.put("Jarvis was asleep. When his page is ready, clap again.")
+
+
+def show_window(helper, quiet):
+    """The small window with the switches. Closing it turns the helper off."""
+    import tkinter as tk
+
+    back, text, faint, accent = "#0b1220", "#e2e8f0", "#94a3b8", "#22d3ee"
+    root = tk.Tk()
+    root.title(TITLE)
+    root.configure(bg=back, padx=20, pady=16)
+    root.resizable(False, False)
+    settings = helper.settings
+    style = {"bg": back, "fg": text, "anchor": "w", "font": ("Segoe UI", 10)}
+    choice = {
+        **style,
+        "highlightthickness": 0,
+        "selectcolor": back,
+        "activebackground": back,
+        "activeforeground": text,
+    }
+
+    status = tk.Label(root, **{**style, "fg": accent, "font": ("Segoe UI", 14)})
+    status.pack(fill="x")
+    news = tk.Label(root, wraplength=300, justify="left", **{**style, "fg": faint})
+    news.pack(fill="x", pady=(2, 12))
+
+    def pause():
+        helper.paused = not helper.paused
+        refresh()
+
+    buttons = tk.Frame(root, bg=back)
+    buttons.pack(fill="x", pady=(0, 12))
+    button = {"font": ("Segoe UI", 10), "relief": "flat", "padx": 12, "pady": 4}
+    button["highlightthickness"] = 0
+    tk.Button(
+        buttons, text="Open Jarvis", bg=accent, command=helper.clapped, **button
+    ).pack(side="left")
+    pause_button = tk.Button(buttons, command=pause, bg="#1e293b", fg=text, **button)
+    pause_button.pack(side="left", padx=8)
+
+    def save():
+        settings.sensitivity = level.get()
+        settings.games = [g.strip() for g in games.get().split(",") if g.strip()]
+        settings.autostart = autostart.get()
+        settings.save()
+
+    def switch_autostart():
+        save()
+        set_autostart(settings.autostart)
+
+    tk.Label(root, text="How well I hear claps", **style).pack(fill="x")
+    level = tk.IntVar(root, settings.sensitivity)
+    levels = ("Low (fewer mistakes)", "Normal", "High (quiet claps)")
+    for value, name in enumerate(levels, start=1):
+        tk.Radiobutton(
+            root, text=name, value=value, variable=level, command=save, **choice
+        ).pack(fill="x")
+    tk.Label(root, text="Turn off while these run", **style).pack(
+        fill="x", pady=(12, 2)
+    )
+    games = tk.StringVar(root, ", ".join(settings.games))
+    tk.Entry(
+        root,
+        textvariable=games,
+        bg="#1e293b",
+        fg=text,
+        insertbackground=text,
+        relief="flat",
+        highlightthickness=0,
+        font=("Segoe UI", 10),
+    ).pack(fill="x", ipady=4)
+    games.trace_add("write", lambda *_: save())
+    autostart = tk.BooleanVar(root, settings.autostart)
+    tk.Checkbutton(
+        root,
+        text="Start with Windows",
+        variable=autostart,
+        command=switch_autostart,
+        **choice,
+    ).pack(fill="x", pady=(10, 0))
+    tk.Label(
+        root,
+        text="Minimize this window to keep me on. Close it to turn me off.",
+        **{**style, "fg": faint, "font": ("Segoe UI", 9)},
+    ).pack(fill="x", pady=(10, 0))
+
+    def refresh():
+        status["text"] = helper.status
+        pause_button["text"] = "Listen again" if helper.paused else "Pause"
+
+    def update():
+        refresh()
+        while not helper.messages.empty():
+            news["text"] = helper.messages.get()
+        root.after(300, update)
+
+    update()
+    if quiet:
+        root.iconify()
+    root.mainloop()
+    helper.stopping.set()
+
+
+def replace_running_copy():
+    """Only one helper may listen: the one opened last. Returns its lock."""
+    kernel, user = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+    kernel.CreateMutexW.argtypes = [c_void_p, c_int, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = c_void_p
+    kernel.WaitForSingleObject.argtypes = [c_void_p, c_uint32]
+    user.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    user.FindWindowW.restype = c_void_p
+    user.PostMessageW.argtypes = [c_void_p, c_uint32, c_void_p, c_void_p]
+    lock = kernel.CreateMutexW(None, 0, "Local\\JarvisClap")
+    timeout = 0x102
+    if kernel.WaitForSingleObject(lock, 0) == timeout:
+        window = user.FindWindowW(None, TITLE)
+        if window:
+            user.PostMessageW(window, JarvisWindow.CLOSE, None, None)
+        if kernel.WaitForSingleObject(lock, 8000) == timeout:
+            return None
+    return lock
+
+
+def main():
+    lock = replace_running_copy()
+    if lock is None:
+        return
+    HOME.mkdir(exist_ok=True)
+    # Keep a copy: the downloaded file may be deleted.
+    here, kept = Path(__file__).resolve(), HOME / "jarvis-clap.pyw"
+    if here != kept.resolve():
+        shutil.copyfile(here, kept)
+    settings = Settings(HOME / "settings.json")
+    set_autostart(settings.autostart)
+    helper = Helper(settings, JarvisWindow(JARVIS_URL))
+    helper.start()
+    show_window(helper, quiet="--quiet" in sys.argv)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # Without a console an error would go unseen.
+        ctypes.WinDLL("user32").MessageBoxW(
+            None,
+            "Something went wrong. Send Claude a picture of this window.\n\n"
+            + traceback.format_exc()[-1500:],
+            TITLE,
+            0x10,
+        )
