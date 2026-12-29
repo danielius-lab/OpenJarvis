@@ -585,9 +585,9 @@ def serve(
     # Automatic long-term memory service (background fact extraction).
     memory_service = None
     try:
-        from openjarvis.memory import build_memory_service
+        from openjarvis.memory.palace import build_memory_palace
 
-        memory_service = build_memory_service(
+        memory_service = build_memory_palace(
             config,
             engine,
             model_name,

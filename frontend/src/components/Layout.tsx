@@ -43,8 +43,8 @@ export function Layout() {
   }, [startPage]);
 
   const navigate = useNavigate();
-  // Jarvis's own page is a dark control room in every theme.
-  const controlRoom = useLocation().pathname === '/';
+  // Jarvis's own page and his memory are a dark control room in every theme.
+  const controlRoom = ['/', '/memory'].includes(useLocation().pathname);
 
   return (
     <div

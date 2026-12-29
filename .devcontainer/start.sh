@@ -38,6 +38,11 @@ fi
 wait_for http://127.0.0.1:11434/api/version Ollama "$OPENJARVIS_HOME/ollama.log"
 [[ "${1:-}" == "--ollama-only" ]] && exit 0
 
+# He remembers the user, unless that was already chosen in the config.
+if ! grep -q '^\[\(memory\|tools\.storage\)\]' "$OPENJARVIS_HOME/config.toml" 2>/dev/null; then
+    .venv/bin/jarvis config set tools.storage.enabled true || true
+fi
+
 if ! curl -fsS -o /dev/null http://127.0.0.1:8000/health 2>/dev/null; then
     setsid nohup .venv/bin/jarvis serve --host 127.0.0.1 --port 8000 \
         >"$OPENJARVIS_HOME/server.log" 2>&1 </dev/null &

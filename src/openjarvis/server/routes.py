@@ -129,6 +129,22 @@ def _add_look_up_rules(messages: list[Message]) -> list[Message]:
     return [Message(role=Role.SYSTEM, content=LOOK_UP_RULES), *messages]
 
 
+_MEMORY_RULES = (
+    "You have a long-term memory. What the user tells you about themselves is saved "
+    "by itself and shown on their Memory page, so never say that you cannot remember. "
+    "When asked what you know about them, use only what you were told, and say so "
+    "when that is nothing yet."
+)
+
+
+def _add_memory_rules(messages: list[Message]) -> list[Message]:
+    """Tell the model that it remembers the user between conversations."""
+    if messages and messages[0].role == Role.SYSTEM:
+        text = f"{messages[0].text}\n\n{_MEMORY_RULES}"
+        return [replace(messages[0], content=text), *messages[1:]]
+    return [Message(role=Role.SYSTEM, content=_MEMORY_RULES), *messages]
+
+
 async def _live_app_facts(messages, app_config, online=False) -> tuple[str, str, bool]:
     """What the user's apps say about the question, or a ready answer instead.
 
@@ -322,6 +338,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             memory_service = getattr(request.app.state, "memory_service", None)
             facts = memory_service.list_facts() if memory_service is not None else []
 
+            from openjarvis.memory.palace import pick_facts
+
             # Extract query from the last user message
             query_text = ""
             for m in reversed(request_body.messages):
@@ -337,6 +355,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 # it at both layers duplicates the prompt around memory.
                 if not use_server_agent:
                     messages = _ensure_identity_prompt(messages, config)
+                    if memory_service is not None:
+                        messages = _add_memory_rules(messages)
                 ctx_cfg = ContextConfig(
                     top_k=config.memory.context_top_k,
                     min_score=config.memory.context_min_score,
@@ -347,7 +367,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     messages,
                     memory_backend,
                     config=ctx_cfg,
-                    facts=facts,
+                    facts=pick_facts(facts, query_text),
                 )
                 # Rebuild after identity/context merging so downstream engine
                 # adapters always receive exactly one system message.

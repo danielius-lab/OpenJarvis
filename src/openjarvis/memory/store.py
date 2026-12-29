@@ -10,6 +10,7 @@ caps the total number of facts, and is safe to call from multiple threads.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import math
 import os
@@ -134,6 +135,16 @@ class Fact:
     created_at: float = 0.0
     # Provenance tier: one of the TRUST_* constants above ("" for legacy rows).
     trust: str = ""
+    # How the memory palace shows it: a few words, the group it belongs to, and
+    # what the user said.
+    label: str = ""
+    topic: str = ""
+    quote: str = ""
+
+    @property
+    def id(self) -> str:
+        """A stable name for this fact; the store never keeps a text twice."""
+        return hashlib.sha256(self.text.lower().encode()).hexdigest()[:16]
 
     @property
     def trusted_for_recall(self) -> bool:
@@ -276,6 +287,9 @@ class LocalFactStore(FactStore):
                     source=str(obj.get("source", "")),
                     created_at=created_at if math.isfinite(created_at) else 0.0,
                     trust=str(obj.get("trust", "")),
+                    label=str(obj.get("label", "")),
+                    topic=str(obj.get("topic", "")),
+                    quote=str(obj.get("quote", "")),
                 )
             )
         return facts
@@ -345,6 +359,27 @@ class LocalFactStore(FactStore):
                 self._facts = self._facts[-self._max_facts :]
             self._flush()
         return True
+
+    def change(self, new: Iterable[Fact] = (), remove: Iterable[str] = ()) -> int:
+        """Remove facts by id and store *new* ones, in one write.
+
+        Returns the number of facts removed and stored.
+        """
+        gone = set(remove)
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            kept = [fact for fact in self._facts if fact.id not in gone]
+            changed = len(self._facts) - len(kept)
+            known = {fact.id for fact in kept}
+            for fact in new:
+                if fact.text and fact.id not in known:
+                    known.add(fact.id)
+                    kept.append(fact)
+                    changed += 1
+            if changed:
+                self._facts = kept[-self._max_facts :]
+                self._flush()
+        return changed
 
     def add_with_trust(self, text: str, source: str = "", trust: str = "") -> bool:
         return self.add(text, source=source, trust=trust)

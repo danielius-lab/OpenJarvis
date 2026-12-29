@@ -1,0 +1,58 @@
+/* The memory palace. Nothing here moves by itself: it must stay light. */
+.mp-page { display: flex; flex-direction: column; height: 100%; padding: 14px 20px; font-family: var(--font-display); }
+/* The bell sits in the corner. */
+.mp-top { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; justify-content: space-between; padding-right: 76px; }
+.mp-title { font-size: 20px; font-weight: 600; color: var(--color-accent); }
+.mp-status { font-size: 13px; color: var(--color-text-secondary); }
+.mp-page button { cursor: pointer; }
+.mp-page button:disabled { opacity: 0.45; cursor: default; }
+.mp-map [role='button'] { outline: none; }
+.mp-map [role='button']:focus-visible circle:not(.mp-reach) { stroke: var(--color-text); stroke-width: 3; }
+.mp-page button:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; }
+.mp-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.mp-tools button, .mp-ask button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: 12px;
+  border: 1px solid var(--color-border); background: var(--color-bg-secondary); color: var(--color-text);
+}
+.mp-tools button:hover:enabled, .mp-ask button:hover { border-color: var(--color-accent); }
+
+.mp-stage { position: relative; flex: 1; min-height: 0; }
+.mp-map { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; cursor: grab; }
+.mp-map:active { cursor: grabbing; }
+.mp-map [role='button'] { cursor: pointer; }
+.mp-map line { stroke: var(--color-accent); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0.35; }
+.mp-map text { text-anchor: middle; font-size: 13px; fill: var(--color-text-secondary); paint-order: stroke; stroke: #04101c; stroke-width: 4px; }
+.mp-you { fill: #0d5f8c; stroke: var(--color-accent); stroke-width: 2; }
+.mp-halo { fill: none; stroke: var(--color-accent); opacity: 0.35; }
+.mp-map .mp-you-name { font-size: calc(20px * var(--far)); font-weight: 600; fill: var(--color-text); }
+.mp-hub { fill: #0a2f48; stroke: var(--color-accent); stroke-width: 1.5; }
+.mp-map .mp-hub-count { font-size: 13px; font-weight: 600; fill: var(--color-accent); stroke: none; }
+.mp-map .mp-hub-name { font-size: calc(15px * var(--far)); font-weight: 600; fill: var(--color-text); }
+.mp-reach { fill: transparent; }
+.mp-dot { fill: #9fe9ff; transform-box: fill-box; transform-origin: center; animation: mp-appear 500ms ease-out; }
+@keyframes mp-appear { from { transform: scale(0); } }
+.mp-map [data-labels='false'] .mp-memory:not([data-on='true']):not(:hover) text { display: none; }
+.mp-memory:hover .mp-dot { fill: #fff; }
+.mp-topic[data-on='true'] > line, .mp-memory[data-on='true'] > line { stroke-dasharray: none; stroke-width: 2; opacity: 1; }
+.mp-memory[data-on='true'] .mp-dot { fill: #fff; stroke: var(--color-accent); stroke-width: 5; }
+.mp-memory[data-on='true'] text { fill: var(--color-text); }
+
+.mp-empty { position: absolute; inset: auto 0 12%; margin: auto; max-width: 340px; text-align: center; font-size: 14px; color: var(--color-text-secondary); }
+.mp-zoom { position: absolute; left: 0; bottom: 0; display: flex; gap: 6px; }
+.mp-zoom button { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--color-border); background: var(--color-bg-secondary); color: var(--color-accent); }
+
+.mp-card.cc-panel { position: absolute; top: 12px; right: 0; width: min(300px, 100%); max-height: calc(100% - 60px); overflow-y: auto; background: #071a2b; font-size: 14px; }
+.mp-close { position: absolute; top: 10px; right: 10px; color: var(--color-text-secondary); }
+.mp-kind { margin-bottom: 6px; padding-right: 24px; font-size: 12px; color: var(--color-accent); }
+.mp-card h2 { font-size: 17px; font-weight: 600; line-height: 1.35; }
+.mp-card blockquote { margin: 12px 0; padding-left: 10px; border-left: 2px solid var(--color-accent); color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.mp-when { margin-top: 8px; font-size: 12px; color: var(--color-text-secondary); }
+.mp-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; }
+.mp-ask .mp-danger { border-color: var(--color-error); color: var(--color-error); }
+.mp-card li button { width: 100%; padding: 8px 0; border-top: 1px solid var(--color-border-subtle); text-align: left; }
+.mp-card li button:hover { color: var(--color-accent); }
+@media (max-width: 640px) {
+  .mp-page { padding-inline: 12px; }
+  .mp-card.cc-panel { inset: auto 0 44px; width: 100%; max-height: 50%; }
+}
+@media (prefers-reduced-motion: reduce) { .mp-dot { animation: none; } }
