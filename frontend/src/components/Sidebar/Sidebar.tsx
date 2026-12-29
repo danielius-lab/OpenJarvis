@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router';
 import {
   AudioLines,
+  Brain,
   MessageSquare,
   Plus,
   Settings,
@@ -51,6 +52,7 @@ export function Sidebar() {
   const navItems = [
     { path: '/', icon: AudioLines, label: 'Jarvis' },
     { path: '/chat', icon: MessageSquare, label: 'Chat' },
+    { path: '/memory', icon: Brain, label: 'Memory' },
     { path: '/settings', icon: Settings, label: 'Settings' },
   ];
 

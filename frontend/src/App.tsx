@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { LivePage } from './pages/LivePage';
+import { MemoryPage } from './pages/MemoryPage';
 import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
@@ -212,6 +213,7 @@ export default function App() {
         <Route element={<Layout />}>
           <Route index element={<LivePage />} />
           <Route path="chat" element={<ChatPage />} />
+          <Route path="memory" element={<MemoryPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
