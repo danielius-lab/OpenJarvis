@@ -431,8 +431,8 @@ export function GroqRow() {
       label="Groq"
       description={
         on === false
-          ? 'Not set, so Jarvis is slow. Add a Codespaces secret called GROQ_API_KEY on GitHub, then restart the codespace.'
-          : 'The fast online brain and hearing. It is kept on GitHub as a Codespaces secret, not here.'
+          ? 'Not set, so Jarvis is slow. On GitHub, add a Codespaces secret called GROQ_API_KEY, then restart the codespace.'
+          : 'The fast online brain and hearing. Its key is kept where Jarvis runs, not here.'
       }
     >
       <span className="text-xs whitespace-nowrap" style={{ color: on ? 'var(--color-success)' : 'var(--color-text-tertiary)' }}>

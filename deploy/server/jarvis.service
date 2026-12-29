@@ -1,0 +1,21 @@
+[Unit]
+Description=Jarvis, always on
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=jarvis
+WorkingDirectory=/home/jarvis/OpenJarvis
+Environment=HOME=/home/jarvis
+Environment=OPENJARVIS_HOME=/home/jarvis/.openjarvis
+Environment=OLLAMA_MODELS=/home/jarvis/.ollama-models
+Environment=PATH=/home/jarvis/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# The Groq key. Readable by root only.
+EnvironmentFile=/etc/jarvis.env
+ExecStart=/bin/bash deploy/server/keep-awake.sh
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
