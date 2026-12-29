@@ -34,7 +34,7 @@ export function ClapHelper() {
         <Download size={14} /> Download
       </button>
       <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
-        It listens only for claps. No sound is saved or sent. Minimize its window to keep it on, or close it to turn it off.
+        It listens only for claps. No sound is saved or sent. You can close its window: it keeps listening, and starts by itself when you turn on your computer. To pause it or turn it off, click its blue icon next to the clock (it can hide behind the small arrow there).
       </p>
     </Section>
   );

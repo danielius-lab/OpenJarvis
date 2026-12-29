@@ -534,7 +534,7 @@ class Helper:
 
     def _open_new(self):
         self.jarvis.open()
-        for _ in range(50):
+        for _ in range(80):
             time.sleep(0.5)
             if self.playing:
                 self.jarvis.close()
@@ -543,7 +543,7 @@ class Helper:
                 time.sleep(1)  # Let the page load before the key press.
                 self.jarvis.call()
                 return
-        # No Jarvis after 25 seconds: his codespace is probably asleep.
+        # No Jarvis after 40 seconds: his codespace is probably asleep.
         page = self.jarvis.wake_page()
         if page:
             self.jarvis.close_failed()
@@ -551,12 +551,164 @@ class Helper:
             self.messages.put("Jarvis was asleep. When his page is ready, clap again.")
 
 
-def show_window(helper, quiet):
-    """The small window with the switches. Closing it turns the helper off."""
+class IconData(ctypes.Structure):
+    _fields_ = [
+        ("size", c_uint32),
+        ("window", c_void_p),
+        ("id", c_uint32),
+        ("parts", c_uint32),
+        ("message", c_uint32),
+        ("icon", c_void_p),
+        ("tip", ctypes.c_wchar * 128),
+        ("state", c_uint32),
+        ("state_mask", c_uint32),
+        ("info", ctypes.c_wchar * 256),
+        ("version", c_uint32),
+        ("info_title", ctypes.c_wchar * 64),
+        ("info_flags", c_uint32),
+        ("guid", ctypes.c_ubyte * 16),
+        ("balloon", c_void_p),
+    ]
+
+
+class WindowClass(ctypes.Structure):
+    _fields_ = [
+        ("style", c_uint32),
+        ("procedure", c_void_p),
+        ("class_extra", c_int),
+        ("window_extra", c_int),
+        ("instance", c_void_p),
+        ("icon", c_void_p),
+        ("cursor", c_void_p),
+        ("background", c_void_p),
+        ("menu", ctypes.c_wchar_p),
+        ("name", ctypes.c_wchar_p),
+    ]
+
+
+def icon_pixels(size=32):
+    """A cyan ring around a dot, as blue, green, red and opacity bytes."""
+    pixels = bytearray()
+    for y in range(size):
+        for x in range(size):
+            far = math.hypot(x - (size - 1) / 2, y - (size - 1) / 2) / size
+            painted = far < 0.18 or 0.34 < far < 0.48
+            pixels += b"\xee\xd3\x22\xff" if painted else b"\0\0\0\0"
+    return bytes(pixels)
+
+
+class TrayIcon:
+    """The icon next to the clock. A click calls `clicked`, on another thread."""
+
+    MESSAGE = 0x8001
+    CLICKS = (0x0202, 0x0205)  # Left and right button released.
+    ADD, DELETE = 0, 2
+
+    def __init__(self, clicked):
+        self.clicked = clicked
+        self.visible = False
+        self.data = None
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def remove(self):
+        if self.visible:
+            self.visible = False
+            self.shell.Shell_NotifyIconW(self.DELETE, byref(self.data))
+
+    def _run(self):
+        try:
+            self._create()
+        except (OSError, AttributeError):
+            return  # The window then stays on the taskbar instead.
+        message = (ctypes.c_ubyte * 64)()  # Room for a MSG.
+        while self.user.GetMessageW(message, None, 0, 0) > 0:
+            self.user.DispatchMessageW(message)
+
+    def _create(self):
+        self.user = user = ctypes.WinDLL("user32")
+        self.shell = ctypes.WinDLL("shell32")
+        procedure = ctypes.WINFUNCTYPE(
+            c_ssize_t, c_void_p, c_uint32, ctypes.c_size_t, c_ssize_t
+        )
+        user.DefWindowProcW.argtypes = [
+            c_void_p,
+            c_uint32,
+            ctypes.c_size_t,
+            c_ssize_t,
+        ]
+        user.DefWindowProcW.restype = c_ssize_t
+        user.RegisterClassW.argtypes = [c_void_p]
+        user.CreateWindowExW.argtypes = [
+            c_uint32,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            c_uint32,
+            *[c_int] * 4,
+            *[c_void_p] * 4,
+        ]
+        user.CreateWindowExW.restype = c_void_p
+        user.CreateIcon.argtypes = [
+            c_void_p,
+            c_int,
+            c_int,
+            ctypes.c_ubyte,
+            ctypes.c_ubyte,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        ]
+        user.CreateIcon.restype = c_void_p
+        user.GetMessageW.argtypes = [c_void_p, c_void_p, c_uint32, c_uint32]
+        user.DispatchMessageW.argtypes = [c_void_p]
+        self.shell.Shell_NotifyIconW.argtypes = [c_uint32, c_void_p]
+        # Sent when the taskbar starts, also after a crash of Explorer.
+        taskbar_started = user.RegisterWindowMessageW("TaskbarCreated")
+
+        def handle(window, message, w, l_param):
+            if message == self.MESSAGE and l_param in self.CLICKS:
+                self.clicked()
+            elif message == taskbar_started:
+                self._add()
+            return user.DefWindowProcW(window, message, w, l_param)
+
+        self.procedure = procedure(handle)  # Windows calls it: keep it alive.
+        name = "JarvisClapIcon"
+        window_class = WindowClass(
+            procedure=ctypes.cast(self.procedure, c_void_p), name=name
+        )
+        user.RegisterClassW(byref(window_class))
+        window = user.CreateWindowExW(
+            0, name, name, 0, 0, 0, 0, 0, None, None, None, None
+        )
+        if not window:
+            raise OSError("No window for the icon")
+        size = 32
+        self.data = IconData(
+            size=sizeof(IconData),
+            window=window,
+            id=1,
+            parts=1 | 2 | 4,  # Message, icon and tip.
+            message=self.MESSAGE,
+            icon=user.CreateIcon(
+                None, size, size, 1, 32, bytes(size * size // 8), icon_pixels(size)
+            ),
+            tip="Jarvis: clap twice",
+        )
+        self._add()
+
+    def _add(self):
+        added = self.shell.Shell_NotifyIconW(self.ADD, byref(self.data))
+        self.visible = bool(added)
+
+
+def show_window(helper, quiet, only):
+    """The small window with the switches. It hides; "Turn off" ends the helper."""
     import tkinter as tk
 
     back, text, faint, accent = "#0b1220", "#e2e8f0", "#94a3b8", "#22d3ee"
     root = tk.Tk()
+    root.withdraw()  # Until it is known whether anyone wants to see it.
     root.title(TITLE)
     root.configure(bg=back, padx=20, pady=16)
     root.resizable(False, False)
@@ -588,6 +740,9 @@ def show_window(helper, quiet):
     ).pack(side="left")
     pause_button = tk.Button(buttons, command=pause, bg="#1e293b", fg=text, **button)
     pause_button.pack(side="left", padx=8)
+    tk.Button(
+        buttons, text="Turn off", command=root.destroy, bg="#1e293b", fg=text, **button
+    ).pack(side="left")
 
     def save():
         settings.sensitivity = level.get()
@@ -631,7 +786,10 @@ def show_window(helper, quiet):
     ).pack(fill="x", pady=(10, 0))
     tk.Label(
         root,
-        text="Minimize this window to keep me on. Close it to turn me off.",
+        text="You can close this window: I keep listening.\n"
+        "To see it again, click my blue icon next to the clock.\n"
+        "It can hide behind the small arrow there.",
+        justify="left",
         **{**style, "fg": faint, "font": ("Segoe UI", 9)},
     ).pack(fill="x", pady=(10, 0))
 
@@ -639,53 +797,110 @@ def show_window(helper, quiet):
         status["text"] = helper.status
         pause_button["text"] = "Listen again" if helper.paused else "Pause"
 
+    clicked = threading.Event()
+    icon = TrayIcon(clicked.set)
+    icon.start()
+
+    def show():
+        root.deiconify()
+        root.lift()
+        root.focus_force()
+
+    def hide():
+        # Without an icon the taskbar is the only way back.
+        if icon.visible:
+            root.withdraw()
+        else:
+            root.iconify()
+
+    root.protocol("WM_DELETE_WINDOW", hide)
+
     def update():
         refresh()
+        if only.asked_to_quit():
+            root.destroy()
+            return
+        if clicked.is_set() or only.asked_to_show():
+            clicked.clear()
+            show()
         while not helper.messages.empty():
             news["text"] = helper.messages.get()
         root.after(300, update)
 
     update()
-    if quiet:
-        root.iconify()
+    if not quiet:
+        show()
     root.mainloop()
+    icon.remove()
     helper.stopping.set()
 
 
-def replace_running_copy():
-    """Only one helper may listen: the one opened last. Returns its lock."""
-    kernel, user = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
-    kernel.CreateMutexW.argtypes = [c_void_p, c_int, ctypes.c_wchar_p]
-    kernel.CreateMutexW.restype = c_void_p
-    kernel.WaitForSingleObject.argtypes = [c_void_p, c_uint32]
-    user.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-    user.FindWindowW.restype = c_void_p
-    user.PostMessageW.argtypes = [c_void_p, c_uint32, c_void_p, c_void_p]
-    lock = kernel.CreateMutexW(None, 0, "Local\\JarvisClap")
-    timeout = 0x102
-    if kernel.WaitForSingleObject(lock, 0) == timeout:
+class OnlyCopy:
+    """Makes sure one helper listens, and lets a second start talk to it."""
+
+    FREE = (0, 0x80)  # 0x80: the last one ended without letting go.
+
+    def __init__(self):
+        self.api = api = ctypes.WinDLL("kernel32")
+        api.CreateMutexW.argtypes = [c_void_p, c_int, ctypes.c_wchar_p]
+        api.CreateEventW.argtypes = [c_void_p, c_int, c_int, ctypes.c_wchar_p]
+        api.CreateMutexW.restype = api.CreateEventW.restype = c_void_p
+        api.WaitForSingleObject.argtypes = [c_void_p, c_uint32]
+        api.SetEvent.argtypes = [c_void_p]
+        self.lock = api.CreateMutexW(None, 0, "Local\\JarvisClap")
+        self.show = api.CreateEventW(None, 0, 0, "Local\\JarvisClapShow")
+        self.quit = api.CreateEventW(None, 0, 0, "Local\\JarvisClapQuit")
+
+    def claim(self, wait=0):
+        return self.api.WaitForSingleObject(self.lock, wait) in self.FREE
+
+    def ask_to_show(self):
+        self.api.SetEvent(self.show)
+
+    def asked_to_show(self):
+        return self.api.WaitForSingleObject(self.show, 0) == 0
+
+    def replace(self):
+        """End the running helper, which is another version, and take over."""
+        self.api.SetEvent(self.quit)
+        # The first version knows no events, but ends when its window closes.
+        user = ctypes.WinDLL("user32")
+        user.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user.FindWindowW.restype = c_void_p
+        user.PostMessageW.argtypes = [c_void_p, c_uint32, c_void_p, c_void_p]
         window = user.FindWindowW(None, TITLE)
         if window:
             user.PostMessageW(window, JarvisWindow.CLOSE, None, None)
-        if kernel.WaitForSingleObject(lock, 8000) == timeout:
-            return None
-    return lock
+        claimed = self.claim(8000)
+        # Nobody may have heard it; do not obey it ourselves.
+        self.api.WaitForSingleObject(self.quit, 0)
+        return claimed
+
+    def asked_to_quit(self):
+        return self.api.WaitForSingleObject(self.quit, 0) == 0
 
 
 def main():
-    lock = replace_running_copy()
-    if lock is None:
-        return
+    quiet = "--quiet" in sys.argv
+    here, kept = Path(__file__).resolve(), HOME / "jarvis-clap.pyw"
+    same = kept.exists() and kept.read_bytes() == here.read_bytes()
+    only = OnlyCopy()
+    if not only.claim():
+        if same:
+            if not quiet:
+                only.ask_to_show()
+            return
+        if not only.replace():
+            return
     HOME.mkdir(exist_ok=True)
     # Keep a copy: the downloaded file may be deleted.
-    here, kept = Path(__file__).resolve(), HOME / "jarvis-clap.pyw"
-    if here != kept.resolve():
+    if not same:
         shutil.copyfile(here, kept)
     settings = Settings(HOME / "settings.json")
     set_autostart(settings.autostart)
     helper = Helper(settings, JarvisWindow(JARVIS_URL))
     helper.start()
-    show_window(helper, quiet="--quiet" in sys.argv)
+    show_window(helper, quiet, only)
 
 
 if __name__ == "__main__":
