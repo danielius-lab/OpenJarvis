@@ -1,25 +1,24 @@
-import source from '../clap/JarvisClap.cs?raw';
-import installer from '../clap/installer.cmd?raw';
+import source from '../clap/jarvis-clap.pyw?raw';
 
 /** On no keyboard; the clap helper presses it to say "listen now". */
 export const CLAP_KEY = 'F24';
 
-/**
- * One file that is both a Windows script and the program it builds, so there is
- * nothing else to download. Windows needs its own line endings to read it.
- */
-export function clapInstaller(origin: string): string {
+/** Python by its makers: Windows trusts it, so it may run the helper. */
+export const PYTHON_STORE_URL = 'https://apps.microsoft.com/detail/9NQ7512CXL7T';
+
+/** The helper, set to open the Jarvis it was downloaded from. */
+export function clapHelper(origin: string): string {
   if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin)) throw new Error('Unexpected page address');
-  return (installer.replace('__JARVIS_URL__', () => origin) + source).replace(/\r?\n/g, '\r\n');
+  return source.replace('__JARVIS_URL__', () => origin);
 }
 
-export function downloadClapInstaller(): void {
+export function downloadClapHelper(): void {
   const url = URL.createObjectURL(
-    new Blob([clapInstaller(window.location.origin)], { type: 'application/octet-stream' }),
+    new Blob([clapHelper(window.location.origin)], { type: 'application/octet-stream' }),
   );
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'jarvis-clap.cmd';
+  link.download = 'jarvis-clap.pyw';
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
