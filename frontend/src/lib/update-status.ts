@@ -5,7 +5,7 @@ export interface UpdateInfo {
   version: string | null;
   date?: string;
   pull_request?: number | null;
-  state?: 'newest' | 'updating' | 'failed' | 'stalled' | 'unknown';
+  state?: 'newest' | 'updating' | 'failed' | 'stalled' | 'offline' | 'unknown';
 }
 
 export async function fetchUpdateInfo(): Promise<UpdateInfo> {
@@ -33,8 +33,14 @@ export function describeState(state: UpdateInfo['state']): { text: string; help:
       };
     case 'stalled':
       return {
-        text: 'Not checking',
-        help: 'Jarvis stopped looking for updates. Stop the codespace and open it again.',
+        text: 'Looking again…',
+        help: 'Jarvis had stopped looking for updates and is starting again by himself.',
+        color: 'var(--color-accent)',
+      };
+    case 'offline':
+      return {
+        text: 'Not reachable',
+        help: 'The codespace is probably asleep. Open it on github.com/codespaces, then refresh this page.',
         color: 'var(--color-error)',
       };
     default:

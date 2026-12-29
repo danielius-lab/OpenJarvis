@@ -2,6 +2,10 @@
 # Start Ollama and the Jarvis web page. Safe to run again at any time.
 set -euo pipefail
 
+# The codespace runs this in a terminal that closes when it ends. That hangs up
+# on anything started in the last moment, before setsid and nohup take effect.
+trap '' HUP
+
 # Leave one core free: a model using all of them nearly stops whenever anything
 # else in the codespace is busy.
 cores=$(nproc)

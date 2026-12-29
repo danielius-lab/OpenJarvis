@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 
 import pytest
 from fastapi import FastAPI
@@ -68,10 +69,18 @@ def test_update_on_its_way_and_failed(install):
 
 
 def test_nobody_looks_for_updates(install):
+    # Asking then starts the updater again.
     repo, home, _, new = install
     (home / "built-commit").write_text(new + "\n")
     os.utime(repo / ".git" / "FETCH_HEAD", (0, 0))
+    script = repo / ".devcontainer" / "autoupdate.sh"
+    script.parent.mkdir()
+    script.write_text(f"touch '{home}/watching'\n")
     assert _get()["state"] == "stalled"
+    deadline = time.monotonic() + 10
+    while not (home / "watching").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert (home / "watching").exists()
 
 
 def test_install_without_own_updates(install):
