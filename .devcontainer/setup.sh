@@ -7,8 +7,12 @@ MODEL="qwen3.5:2b"
 SUDO=""
 [[ "$(id -u)" -eq 0 ]] || SUDO="sudo"
 
-$SUDO mkdir -p "$OPENJARVIS_HOME" "$OLLAMA_MODELS"
-$SUDO chown "$(id -u):$(id -g)" "$OPENJARVIS_HOME" "$OLLAMA_MODELS"
+# On a server of his own (deploy/server) these are his already, without sudo.
+if ! mkdir -p "$OPENJARVIS_HOME" "$OLLAMA_MODELS" 2>/dev/null ||
+    [[ ! -w "$OPENJARVIS_HOME" || ! -w "$OLLAMA_MODELS" ]]; then
+    $SUDO mkdir -p "$OPENJARVIS_HOME" "$OLLAMA_MODELS"
+    $SUDO chown "$(id -u):$(id -g)" "$OPENJARVIS_HOME" "$OLLAMA_MODELS"
+fi
 
 echo "==> Installing OpenJarvis"
 command -v uv >/dev/null || pip install --user uv
