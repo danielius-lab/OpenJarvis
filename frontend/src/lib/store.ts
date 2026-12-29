@@ -319,7 +319,8 @@ export const useAppStore = create<AppState>((set, get) => {
     settings: loadSettings(),
 
     commandPaletteOpen: false,
-    sidebarOpen: true,
+    // On a phone it would cover the page.
+    sidebarOpen: !globalThis.matchMedia?.('(max-width: 767px)').matches,
     systemPanelOpen: true,
 
     optInEnabled: localStorage.getItem(OPTIN_KEY) === 'true',

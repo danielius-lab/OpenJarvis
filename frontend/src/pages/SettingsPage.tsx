@@ -1,6 +1,7 @@
 import { Section, SettingRow } from '../components/Settings/parts';
 import { ConnectedApps, GroqRow } from '../components/Settings/ConnectedApps';
 import { ClapHelper } from '../components/Settings/ClapHelper';
+import { PowerSettings } from '../components/Settings/PowerSettings';
 import { UpdateStatus } from '../components/Settings/UpdateStatus';
 import { JarvisVoiceControls } from '../components/Settings/JarvisVoiceControls';
 import { browserVoiceSupported } from '../lib/browser-voice';
@@ -442,6 +443,7 @@ export function SettingsPage() {
 
         <div className="flex flex-col gap-4">
           {!desktop && <UpdateStatus />}
+          {!desktop && <PowerSettings />}
 
           {/* Appearance */}
           <Section title="Appearance">
