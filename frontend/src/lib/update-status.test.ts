@@ -7,8 +7,8 @@ describe('describeState', () => {
     expect(describeState('updating').text).toBe('Updating…');
   });
 
-  it('says what to do when updates have stopped', () => {
-    expect(describeState('stalled').help).toContain('Stop the codespace');
+  it('says what to do when Jarvis is asleep', () => {
+    expect(describeState('offline').help).toContain('github.com/codespaces');
     expect(describeState(undefined).text).toBe('Unknown');
   });
 });

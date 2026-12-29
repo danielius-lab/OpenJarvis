@@ -7,8 +7,18 @@ export function UpdateStatus() {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
 
   useEffect(() => {
-    // Keep what is shown when a check fails: the server restarts during updates.
-    const check = () => void fetchUpdateInfo().then(setInfo).catch(() => {});
+    let failures = 0;
+    const check = () =>
+      void fetchUpdateInfo()
+        .then((latest) => {
+          failures = 0;
+          setInfo(latest);
+        })
+        .catch(() => {
+          // A short gap is normal: the server restarts during updates.
+          failures += 1;
+          if (failures >= 6) setInfo((shown) => shown && { ...shown, state: 'offline' });
+        });
     check();
     const timer = window.setInterval(check, 15_000);
     return () => window.clearInterval(timer);

@@ -28,6 +28,21 @@ def _git(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _watch_again() -> None:
+    """Start looking for updates; ends by itself if something already does."""
+    script = _REPO / ".devcontainer" / "autoupdate.sh"
+    if not script.is_file():
+        return
+    with open(get_config_dir() / "update.log", "ab") as log:
+        subprocess.Popen(
+            ["bash", str(script)],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+
+
 def _state(built: str) -> str:
     try:
         checked = (_REPO / ".git" / "FETCH_HEAD").stat().st_mtime
@@ -42,6 +57,7 @@ def _state(built: str) -> str:
     if missing == 1 and "update failed" in log.rstrip().rpartition("\n")[2]:
         return "failed"
     if time.time() - checked > _STALLED_SECONDS:
+        _watch_again()
         return "stalled"
     return {0: "newest", 1: "updating"}.get(missing, "unknown")
 
