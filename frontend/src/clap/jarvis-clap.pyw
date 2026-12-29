@@ -281,6 +281,8 @@ class JarvisWindow:
     # browser window the browser's name follows, and that one is left alone:
     # closing it would close the user's other tabs too.
     PAGE_TITLE = "OpenJarvis"
+    # What GitHub shows at the address of a stopped codespace.
+    STOPPED_TITLE = "Page not found \u00b7 GitHub"
     BROWSER_CLASS = "Chrome_WidgetWin_1"
     KEY_F24 = 0x87  # On no keyboard, so it cannot get in the way.
     KEY_UP = 2
@@ -329,11 +331,15 @@ class JarvisWindow:
         for window in self.find():
             self.api.PostMessageW(window, self.CLOSE, None, None)
 
+    def find_stopped(self):
+        return self._find(lambda title: title == self.STOPPED_TITLE)
+
     def close_failed(self):
-        """Close the error page that stands where Jarvis should be."""
-        for window in self._find(
+        """Close the error pages that stand where Jarvis should be."""
+        unreachable = self._find(
             lambda title: title == self.host or title.startswith(self.host + "/")
-        ):
+        )
+        for window in self.find_stopped() + unreachable:
             self.api.PostMessageW(window, self.CLOSE, None, None)
 
     def _press_f24(self):
@@ -455,6 +461,10 @@ class Settings:
 class Helper:
     """Listens, watches for games and opens Jarvis; the window shows it."""
 
+    # Starting a stopped codespace takes from half a minute to a few minutes.
+    WAKE_TRIES = 10
+    WAKE_PAUSE = 30
+
     def __init__(self, settings, jarvis):
         self.settings = settings
         self.jarvis = jarvis
@@ -533,22 +543,41 @@ class Helper:
             self.opening.release()
 
     def _open_new(self):
+        if self._try_open(40):
+            return
+        page = self.jarvis.wake_page()
+        if not page or self.playing or self.stopping.is_set():
+            return
+        # His codespace is stopped. Opening its page starts it.
+        os.startfile(page)
+        self.messages.put(
+            "Jarvis was off. I am starting him, this takes a few minutes."
+        )
+        for _ in range(self.WAKE_TRIES):
+            if self.stopping.wait(self.WAKE_PAUSE) or self.playing:
+                return
+            if self.jarvis.call() or self._try_open(15):
+                self.messages.put("Jarvis is awake.")
+                return
+        self.messages.put("Jarvis did not start. Look at his GitHub page.")
+
+    def _try_open(self, seconds):
+        """Open Jarvis and call him; False if he does not answer in time."""
+        self.jarvis.close_failed()
         self.jarvis.open()
-        for _ in range(80):
+        for _ in range(seconds * 2):
             time.sleep(0.5)
             if self.playing:
                 self.jarvis.close()
-                return
+                return True
             if self.jarvis.find():
                 time.sleep(1)  # Let the page load before the key press.
                 self.jarvis.call()
-                return
-        # No Jarvis after 40 seconds: his codespace is probably asleep.
-        page = self.jarvis.wake_page()
-        if page:
-            self.jarvis.close_failed()
-            os.startfile(page)
-            self.messages.put("Jarvis was asleep. When his page is ready, clap again.")
+                return True
+            if self.jarvis.find_stopped():
+                break
+        self.jarvis.close_failed()
+        return False
 
 
 class IconData(ctypes.Structure):

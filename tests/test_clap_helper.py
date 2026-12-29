@@ -102,3 +102,50 @@ def test_second_start(clap, tmp_path, monkeypatch, kept, arguments, did):
     monkeypatch.setattr("sys.argv", ["jarvis-clap.pyw", *arguments])
     clap.main()
     assert only.did == did
+
+
+class Page:
+    """Stands in for the browser: stopped until his codespace was started."""
+
+    def __init__(self, tries_needed):
+        self.tries_needed = tries_needed
+        self.windows = []
+        self.opened = 0
+
+    def call(self):
+        return "jarvis" in self.windows
+
+    def open(self):
+        self.opened += 1
+        ready = self.opened > self.tries_needed
+        self.windows.append("jarvis" if ready else "stopped")
+
+    def find(self):
+        return [w for w in self.windows if w == "jarvis"]
+
+    def find_stopped(self):
+        return [w for w in self.windows if w == "stopped"]
+
+    def close_failed(self):
+        self.windows = self.find()
+
+    def wake_page(self):
+        return "https://my-space.github.dev"
+
+
+@pytest.mark.parametrize(
+    ("tries_needed", "woken", "windows"),
+    [(0, 0, ["jarvis"]), (3, 1, ["jarvis"]), (99, 1, [])],
+)
+def test_one_clap_starts_a_stopped_jarvis(
+    clap, tmp_path, monkeypatch, tries_needed, woken, windows
+):
+    started = []
+    monkeypatch.setattr(clap.os, "startfile", started.append, raising=False)
+    monkeypatch.setattr(clap.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(clap.Helper, "WAKE_PAUSE", 0)
+    page = Page(tries_needed)
+    helper = clap.Helper(clap.Settings(tmp_path / "none.json"), page)
+    helper._open_jarvis()
+    assert len(started) == woken
+    assert page.windows == windows
