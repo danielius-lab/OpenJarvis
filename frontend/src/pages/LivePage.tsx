@@ -7,6 +7,7 @@ import { useAppStore } from '../lib/store';
 import { useTalkStore } from '../lib/talk';
 import { prepareReply, useTtsStore } from '../lib/tts';
 import { WAKE_REPLY } from '../lib/wake-line';
+import { useClap } from '../hooks/useClap';
 
 const coreSize = () =>
   Math.round(Math.min(
@@ -69,6 +70,7 @@ export function LivePage() {
   useEffect(() => {
     if (awake) void prepareReply(WAKE_REPLY);
   }, [awake]);
+  useClap(awake);
   useEffect(() => {
     if (!waking) return;
     const check = () => {

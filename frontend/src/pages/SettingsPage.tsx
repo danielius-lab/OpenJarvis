@@ -1,5 +1,6 @@
 import { Section, SettingRow } from '../components/Settings/parts';
 import { ConnectedApps, GroqRow } from '../components/Settings/ConnectedApps';
+import { ClapHelper } from '../components/Settings/ClapHelper';
 import { UpdateStatus } from '../components/Settings/UpdateStatus';
 import { JarvisVoiceControls } from '../components/Settings/JarvisVoiceControls';
 import { browserVoiceSupported } from '../lib/browser-voice';
@@ -506,6 +507,7 @@ export function SettingsPage() {
           </Section>
 
           {!desktop && <ConnectedApps />}
+          {!desktop && <ClapHelper />}
 
           {!desktop && (
             <Section title="API keys">
