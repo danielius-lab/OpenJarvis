@@ -107,8 +107,11 @@ def test_second_start(clap, tmp_path, monkeypatch, kept, arguments, did):
 class Page:
     """Stands in for the browser: stopped until his codespace was started."""
 
-    def __init__(self, tries_needed):
+    def __init__(self, tries_needed, shows_it_is_up=True):
         self.tries_needed = tries_needed
+        self.shows_it_is_up = shows_it_is_up
+        self.up = False
+        self.started = self.closed = 0
         self.windows = []
         self.opened = 0
 
@@ -132,23 +135,47 @@ class Page:
     def wake_page(self):
         return "https://my-space.github.dev"
 
+    def reply(self):
+        return (302, "") if self.up else (404, "")
+
+    def start_codespace(self):
+        self.started += 1
+        self.up = self.shows_it_is_up
+
+    def close_codespace(self):
+        self.closed += 1
+
 
 @pytest.mark.parametrize(
-    ("tries_needed", "woken", "windows"),
-    [(0, 0, ["jarvis"]), (3, 1, ["jarvis"]), (99, 1, [])],
+    ("tries_needed", "shows_it_is_up", "started", "windows"),
+    [
+        (0, True, 0, ["jarvis"]),
+        (1, True, 1, ["jarvis"]),
+        (3, True, 1, ["jarvis"]),
+        (3, False, 1, ["jarvis"]),
+        (10**9, True, 1, []),
+    ],
 )
 def test_one_clap_starts_a_stopped_jarvis(
-    clap, tmp_path, monkeypatch, tries_needed, woken, windows
+    clap, tmp_path, monkeypatch, tries_needed, shows_it_is_up, started, windows
 ):
-    started = []
-    monkeypatch.setattr(clap.os, "startfile", started.append, raising=False)
-    monkeypatch.setattr(clap.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(clap.Helper, "WAKE_PAUSE", 0)
-    page = Page(tries_needed)
+    clock = [0.0]
+
+    def wait(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(clap.time, "sleep", wait)
+    monkeypatch.setattr(clap.time, "monotonic", lambda: clock[0])
+    page = Page(tries_needed, shows_it_is_up)
     helper = clap.Helper(clap.Settings(tmp_path / "none.json"), page)
+    monkeypatch.setattr(helper.clapped_again, "wait", wait)
     helper._open_jarvis()
-    assert len(started) == woken
+    assert page.started == started
     assert page.windows == windows
+    assert page.closed == (1 if started and windows else 0)
+    # Once he is up, it opens him within seconds.
+    if tries_needed == 1 and shows_it_is_up:
+        assert clock[0] < 5
 
 
 class Microphone:
