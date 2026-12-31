@@ -78,6 +78,8 @@ def _default_fact_path() -> Path:
     return get_config_dir() / "memory_facts.jsonl"
 
 
+KINDS = ("memory", "task", "plan")
+
 # Provenance tiers, recorded on every fact.
 TRUST_AUTO = "auto"  # auto-extracted and scanner-clean → recallable
 TRUST_TRUSTED = "trusted"  # explicitly vouched for by the user
@@ -140,6 +142,17 @@ class Fact:
     label: str = ""
     topic: str = ""
     quote: str = ""
+    # "memory", "task" or "plan"; empty in memories from before there were groups.
+    kind: str = ""
+    year: int = 0  # the year a task or plan is for, 0 when none was named
+    done: bool = False
+
+    @property
+    def group(self) -> str:
+        """Where the memory palace puts it: memory, task or plan."""
+        if self.kind in KINDS:
+            return self.kind
+        return "plan" if self.topic in ("Goals", "Plans") else "memory"
 
     @property
     def id(self) -> str:
@@ -290,6 +303,9 @@ class LocalFactStore(FactStore):
                     label=str(obj.get("label", "")),
                     topic=str(obj.get("topic", "")),
                     quote=str(obj.get("quote", "")),
+                    kind=str(obj.get("kind", "")),
+                    year=year if type(year := obj.get("year")) is int else 0,
+                    done=obj.get("done") is True,
                 )
             )
         return facts
@@ -380,6 +396,18 @@ class LocalFactStore(FactStore):
                 self._facts = kept[-self._max_facts :]
                 self._flush()
         return changed
+
+    def edit(self, fact_id: str, **values: Any) -> bool:
+        """Set fields of one fact; False when it is not there."""
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            for fact in self._facts:
+                if fact.id == fact_id:
+                    for name, value in values.items():
+                        setattr(fact, name, value)
+                    self._flush()
+                    return True
+        return False
 
     def add_with_trust(self, text: str, source: str = "", trust: str = "") -> bool:
         return self.add(text, source=source, trust=trust)

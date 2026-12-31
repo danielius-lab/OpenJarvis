@@ -1,5 +1,13 @@
 import { apiFetch } from './api';
 
+export type Kind = 'memory' | 'task' | 'plan';
+
+export const KINDS: { kind: Kind; one: string; many: string }[] = [
+  { kind: 'memory', one: 'Memory', many: 'Memories' },
+  { kind: 'task', one: 'Task', many: 'Tasks' },
+  { kind: 'plan', one: 'Plan', many: 'Plans' },
+];
+
 export interface Memory {
   id: string;
   text: string;
@@ -9,6 +17,10 @@ export interface Memory {
   quote: string;
   /** Seconds since 1970. */
   created_at: number;
+  kind: Kind;
+  /** The year a task or plan is for; 0 when none was named. */
+  year: number;
+  done: boolean;
 }
 
 export interface Palace {
@@ -26,7 +38,9 @@ export interface Dot {
 }
 
 export interface TopicDot extends Dot {
+  id: string;
   name: string;
+  kind: Kind;
   memories: (Memory & Dot)[];
 }
 
@@ -44,6 +58,29 @@ export async function forgetMemory(id: string): Promise<void> {
   if (!res.ok && res.status !== 404) throw new Error('He could not forget it.');
 }
 
+export async function changeMemory(id: string, values: Partial<Pick<Memory, 'kind' | 'year' | 'done'>>): Promise<void> {
+  const res = await apiFetch(`/v1/memory/palace/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(values),
+  });
+  if (!res.ok) throw new Error('That could not be changed.');
+}
+
+/** Returns how many were new. */
+async function addMemories(memories: unknown[], problem: string): Promise<number> {
+  const res = await apiFetch('/v1/memory/palace', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memories }),
+  });
+  if (!res.ok) throw new Error(problem);
+  return (await res.json()).added;
+}
+
+export const addToList = (text: string, kind: Kind, year: number): Promise<number> =>
+  addMemories([{ text, label: text.slice(0, 32), kind, year }], 'It could not be added.');
+
 export async function restoreCopy(text: string): Promise<number> {
   let memories: unknown;
   try {
@@ -52,14 +89,18 @@ export async function restoreCopy(text: string): Promise<number> {
     // Said below.
   }
   if (!Array.isArray(memories)) throw new Error('This file is not a copy of his memory.');
-  const res = await apiFetch('/v1/memory/palace', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ memories }),
-  });
-  if (!res.ok) throw new Error('The copy could not be put back.');
-  return (await res.json()).added;
+  return addMemories(memories, 'The copy could not be put back.');
 }
+
+/** The group a dot hangs on: a topic, or the list for its year. */
+export function hubOf({ kind, topic, year }: Pick<Memory, 'kind' | 'topic' | 'year'>): string {
+  if (kind === 'memory') return topic;
+  const list = kind === 'task' ? 'Tasks' : 'Plans';
+  return year ? `${list} ${year}` : list;
+}
+
+/** In December people plan the next year. */
+export const planYear = (now: Date): number => now.getFullYear() + (now.getMonth() === 11 ? 1 : 0);
 
 const TOPIC_RADIUS = 170;
 const TOPIC_GAP = 120;
@@ -74,15 +115,19 @@ const DOT_GAP = 104;
  */
 export function layout(memories: Memory[]): { topics: TopicDot[]; radius: number } {
   const groups = new Map<string, Memory[]>();
-  for (const memory of memories) {
-    const group = groups.get(memory.topic);
-    if (group) group.push(memory);
-    else groups.set(memory.topic, [memory]);
+  // Memories first, so that tasks and plans sit together.
+  for (const { kind } of KINDS) {
+    for (const memory of memories.filter((m) => m.kind === kind)) {
+      const id = `${kind}:${hubOf(memory)}`;
+      const group = groups.get(id);
+      if (group) group.push(memory);
+      else groups.set(id, [memory]);
+    }
   }
   const slice = (2 * Math.PI) / Math.max(groups.size, 3);
   const inner = Math.max(TOPIC_RADIUS, (groups.size * TOPIC_GAP) / (2 * Math.PI));
   let radius = inner;
-  const topics = [...groups].map(([name, group], i) => {
+  const topics = [...groups].map(([id, group], i) => {
     const angle = -Math.PI / 2 + i * slice;
     const placed: (Memory & Dot)[] = [];
     for (let ring = 1; placed.length < group.length; ring += 1) {
@@ -96,7 +141,7 @@ export function layout(memories: Memory[]): { topics: TopicDot[]; radius: number
       });
       radius = Math.max(radius, r);
     }
-    return { name, x: inner * Math.cos(angle), y: inner * Math.sin(angle), memories: placed };
+    return { id, name: hubOf(group[0]), kind: group[0].kind, x: inner * Math.cos(angle), y: inner * Math.sin(angle), memories: placed };
   });
   return { topics, radius };
 }

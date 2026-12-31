@@ -123,6 +123,42 @@ def test_forgets_only_when_asked_to(make, said, left):
     assert texts(palace) == left
 
 
+def test_tasks_and_plans_are_kept_apart_and_ticked_off(make):
+    rows = [
+        fact("Get a driving licence", kind="plan", year=2027),
+        fact("Call the dentist", kind="task", year="soon"),
+        fact("Has a dog", kind="pet", year=2027),
+    ]
+    model = Model({"new": rows}, {"new": [], "done": [1, 3, 9]})
+    palace = make(model)
+    palace.submit("In 2027 I want a driving licence")
+    wait_until(palace.list_facts)
+    kept = palace.list_facts()
+    assert [(f.kind, f.year) for f in kept] == [
+        ("plan", 2027),
+        ("task", 0),
+        ("memory", 0),
+    ]
+    palace.submit("I got my driving licence")
+    wait_until(lambda: palace.list_facts()[0].done)
+    assert "1. Plan for 2027: Get a driving licence" in model.asked[1]
+    assert "2. Task: Call the dentist" in model.asked[1]
+    assert [f.done for f in palace.list_facts()] == [True, False, False]
+
+
+def test_memories_from_before_the_groups_find_their_place():
+    assert Fact(text="Learn to drive", topic="Goals").group == "plan"
+    assert Fact(text="Has a dog", topic="People").group == "memory"
+    assert Fact(text="Has a goal", topic="Goals", kind="memory").group == "memory"
+
+
+def test_asking_for_the_plans_finds_them_in_a_full_memory():
+    many = [Fact(text=f"Fact number {i} about nothing") for i in range(200)]
+    plan = Fact(text="Run a marathon", kind="plan", year=2027)
+    for question in ("What are my goals?", "What do I want in 2027?"):
+        assert plan in pick_facts([plan, *many], question, max_words=30)
+
+
 def test_nothing_is_lost_when_groq_is_busy_or_he_is_turned_off(make):
     palace = make(Model(httpx.ConnectError("busy")))
     palace.submit("I am Daniel")
@@ -261,6 +297,13 @@ def test_page_shows_forgets_and_restores(app):
     assert shown["name"] == "Daniel"
     assert shown["memories"][0]["label"] == "Name is Daniel"
     memory_id = shown["memories"][0]["id"]
+    change = {"kind": "task", "year": 2027, "done": True}
+    assert client.patch(f"{url}/{memory_id}", json=change).status_code == 200
+    assert client.patch(f"{url}/nobody", json=change).status_code == 404
+    assert client.patch(f"{url}/{memory_id}", json={"kind": "x"}).status_code == 422
+    assert client.patch(f"{url}/{memory_id}", json={"done": False}).status_code == 200
+    row = client.get(url).json()["memories"][0]
+    assert (row["kind"], row["year"], row["done"]) == ("task", 2027, False)
     assert client.delete(f"{url}/{memory_id}").status_code == 200
     assert client.delete(f"{url}/{memory_id}").status_code == 404
     assert client.get(url).json()["memories"] == []
@@ -289,6 +332,7 @@ def test_jarvis_answers_with_what_he_remembers(app, monkeypatch):
     app.include_router(routes.router)
     palace = app.state.memory_service
     palace.restore([Fact(text="Name is Daniel", topic="About me")])
+    palace.restore([Fact(text="Learn to drive", kind="plan", year=2027)])
     body = {
         "model": "m",
         "stream": True,
@@ -298,5 +342,6 @@ def test_jarvis_answers_with_what_he_remembers(app, monkeypatch):
     assert "Daniel" in answer
     assert [m.role.value for m in seen].count("system") == 1
     assert "- Name is Daniel" in seen[0].text
+    assert "- Plan for 2027: Learn to drive" in seen[0].text
     assert "You have a long-term memory" in seen[0].text
     wait_until(lambda: [s.text for s in palace._waiting] == ["I wonder who I am"])
