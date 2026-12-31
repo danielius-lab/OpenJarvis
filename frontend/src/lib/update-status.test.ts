@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { describeState } from './update-status';
+import { describeState, downloadProblem } from './update-status';
+
+describe('downloadProblem', () => {
+  it('holds a download back only while a newer version may be coming', () => {
+    expect(downloadProblem({ version: 'a', state: 'updating' })).toContain('Wait');
+    expect(downloadProblem({ version: 'a', state: 'stalled' })).toContain('Wait');
+    expect(downloadProblem({ version: 'a', state: 'newest' })).toBeNull();
+    expect(downloadProblem({ version: null })).toBeNull();
+  });
+});
 
 describe('describeState', () => {
   it('says plainly whether Jarvis is up to date', () => {

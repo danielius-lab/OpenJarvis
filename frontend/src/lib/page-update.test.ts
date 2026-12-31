@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // The store reads saved settings while it loads.
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
-const { mainScript, reloadIfUpdated } = await import('./page-update');
+const { mainScript, reloadIfUpdated, usePageUpdateStore } = await import('./page-update');
 const { useTalkStore } = await import('./talk');
 
 const page = (hash: string) => `<script type="module" src="/assets/index-${hash}.js"></script>`;
@@ -36,11 +36,12 @@ describe('page updates', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it('never interrupts a conversation', async () => {
+  it('says so instead of interrupting a conversation', async () => {
     serve(page('new_2'));
     useTalkStore.setState({ live: true });
     const reload = vi.fn();
     await reloadIfUpdated(old, reload);
     expect(reload).not.toHaveBeenCalled();
+    expect(usePageUpdateStore.getState().ready).toBe(true);
   });
 });

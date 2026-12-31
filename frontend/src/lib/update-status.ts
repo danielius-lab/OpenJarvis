@@ -14,6 +14,13 @@ export async function fetchUpdateInfo(): Promise<UpdateInfo> {
   return res.json();
 }
 
+/** Why a download from this page could be an old one, or null when it is fine. */
+export function downloadProblem(info: UpdateInfo): string | null {
+  // Stalled is also what a codespace says right after it was opened.
+  if (info.state !== 'updating' && info.state !== 'stalled') return null;
+  return 'Jarvis is still checking for or installing a newer version. Wait a few minutes until Settings says "Up to date", then download.';
+}
+
 /** The state in plain words, with the color that goes with it. */
 export function describeState(state: UpdateInfo['state']): { text: string; help: string; color: string } {
   switch (state) {
