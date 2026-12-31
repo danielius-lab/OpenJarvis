@@ -18,6 +18,13 @@ from fastapi.responses import StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.server.computer import (
+    COMPUTER_MISSING,
+    COMPUTER_RULES,
+    OFFLINE_REPLY,
+    ComputerRequest,
+    is_command,
+)
 from openjarvis.server.look_up import LOOK_UP_RULES, LookUps
 from openjarvis.server.model_capabilities import is_embed_only_model
 from openjarvis.server.models import (
@@ -125,12 +132,12 @@ def _local_now(app_config) -> datetime:
     return datetime.now(zone)
 
 
-def _add_look_up_rules(messages: list[Message]) -> list[Message]:
-    """Tell the model that it can look things up."""
+def _add_rules(messages: list[Message], rules: str) -> list[Message]:
+    """Add *rules* to the end of the leading system message."""
     if messages and messages[0].role == Role.SYSTEM:
-        text = f"{messages[0].text}\n\n{LOOK_UP_RULES}"
+        text = f"{messages[0].text}\n\n{rules}"
         return [replace(messages[0], content=text), *messages[1:]]
-    return [Message(role=Role.SYSTEM, content=LOOK_UP_RULES), *messages]
+    return [Message(role=Role.SYSTEM, content=rules), *messages]
 
 
 _SMART_RULES = (
@@ -340,6 +347,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         # The agent's tools cannot see the connected apps; the quick path can.
         asked = [m.content for m in request_body.messages if m.role == "user"]
         if await asyncio.to_thread(can_answer, [q for q in asked if q]):
+            use_server_agent = False
+        # Nor can they reach the user's computer.
+        elif request_body.computer and asked and is_command(asked[-1] or ""):
             use_server_agent = False
     local_model = getattr(request.app.state, "model", "") or ""
     if (
@@ -1265,7 +1275,11 @@ async def _handle_stream(
     # so broken MultiEngine state can never misdirect requests.
     use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
     use_groq = use_cloud and get_provider(model) == "groq"
-    if not fixed_reply:
+    questions = [m.content for m in req.messages if m.role == "user" and m.content]
+    command = bool(questions) and is_command(questions[-1])
+    if use_groq and req.computer and command:
+        look_ups_allowed = True  # "Open my email" is not a question about it.
+    elif not fixed_reply:
         facts, fixed_reply, private = await _live_app_facts(
             req.messages, app_config, online=use_groq
         )
@@ -1309,11 +1323,17 @@ async def _handle_stream(
         async def groq_or_local():
             """Use Groq, or the local model when Groq does not answer."""
             nonlocal actual_telemetry_engine
-            look_ups = LookUps(_local_now(app_config)) if look_ups_allowed else None
+            look_ups = None
+            if look_ups_allowed:
+                look_ups = LookUps(_local_now(app_config), computer=req.computer)
             think = needs_thought(query_text)
             asked = _add_smart_rules(messages, think)
             if look_ups:
-                asked = _add_look_up_rules(asked)
+                asked = _add_rules(asked, LOOK_UP_RULES)
+                if req.computer:
+                    asked = _add_rules(asked, COMPUTER_RULES)
+            if command and not req.computer:
+                asked = _add_rules(asked, COMPUTER_MISSING)
             tokens = stream_cloud(
                 model,
                 asked,
@@ -1362,6 +1382,9 @@ async def _handle_stream(
                     local_model,
                 )
                 actual_telemetry_engine = "ollama"
+                if command and req.computer:
+                    yield OFFLINE_REPLY
+                    return
                 known = messages
                 if look_ups and look_ups.found:
                     known = _add_live_facts(messages, "\n\n".join(look_ups.found))
@@ -1443,6 +1466,9 @@ async def _handle_stream(
                         max_tokens=req.max_tokens,
                     )
             async for token in token_iter:
+                if isinstance(token, ComputerRequest):
+                    yield token.event()
+                    continue
                 full_content += token
                 chunk = ChatCompletionChunk(
                     id=chunk_id,

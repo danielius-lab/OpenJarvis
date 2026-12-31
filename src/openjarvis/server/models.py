@@ -33,6 +33,8 @@ class ChatCompletionRequest(BaseModel):
     use_tools: bool = True
     # True when the answer is read aloud: asks for short, plain speech.
     spoken: bool = False
+    # True when the page can reach the clap helper on the user's computer.
+    computer: bool = False
 
 
 # ---------------------------------------------------------------------------

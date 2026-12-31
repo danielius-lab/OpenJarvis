@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { Send, Square, Search, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
+import { computerReady, doOnComputer } from '../../lib/computer';
 import { streamChat, streamResearch } from '../../lib/sse';
 import { fetchSavings } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
@@ -381,12 +382,15 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools && spoken === '', spoken: spoken !== '' },
+        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools && spoken === '', spoken: spoken !== '', computer: computerReady() },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
 
-        if (eventName === 'agent_turn_start') {
+        if (eventName === 'computer') {
+          setStreamState({ phase: 'Working on your computer...' });
+          void doOnComputer(sseEvent.data);
+        } else if (eventName === 'agent_turn_start') {
           setStreamState({ phase: 'Agent thinking...' });
         } else if (eventName === 'inference_start') {
           setStreamState({ phase: 'Generating...' });

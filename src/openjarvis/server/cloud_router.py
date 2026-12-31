@@ -19,7 +19,8 @@ import httpx
 from openjarvis.core.ollama_host import ollama_host_from_env
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message
-from openjarvis.server.look_up import LOOK_UP_RULES, TOOLS, LookUps
+from openjarvis.server.computer import COMPUTER_RULES, ComputerRequest
+from openjarvis.server.look_up import LOOK_UP_RULES, LookUps
 from openjarvis.speech._stubs import TranscriptionResult
 
 logger = logging.getLogger(__name__)
@@ -296,7 +297,7 @@ def _recent(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _without_tools(
-    history: list[dict[str, Any]], found: Sequence[str]
+    history: list[dict[str, Any]], found: Sequence[str], done: Sequence[str] = ()
 ) -> list[dict[str, Any]]:
     """The conversation with what was found as plain text.
 
@@ -306,7 +307,11 @@ def _without_tools(
     plain = [dict(m) for m in history]
     for message in plain:
         if message["role"] == "system":
-            message["content"] = message["content"].replace(LOOK_UP_RULES, "").strip()
+            for rules in (LOOK_UP_RULES, COMPUTER_RULES):
+                message["content"] = message["content"].replace(rules, "").strip()
+    if done:
+        plain[-1]["content"] += "\n\n(Just tried on my computer: " + "; ".join(done)
+        plain[-1]["content"] += ")"
     if found:
         facts = "\n\n".join(found)
         plain[-1]["content"] = (
@@ -323,8 +328,11 @@ async def _stream_groq(
     max_tokens: int,
     look_ups: LookUps | None,
     think: bool = False,
-) -> AsyncIterator[str]:
-    """Answer with Groq, looking things up first when the model asks for it."""
+) -> AsyncIterator[str | ComputerRequest]:
+    """Answer with Groq, looking things up first when the model asks for it.
+
+    What it wants done on the user's computer comes out between the words.
+    """
     question = _recent(_to_openai_msgs(messages))
     history = list(question)
     if think:
@@ -343,7 +351,7 @@ async def _stream_groq(
             extra = {**models[name], "messages": asked}
             if calls is not None:
                 calls.clear()
-                extra["tools"] = TOOLS
+                extra["tools"] = look_ups.tools
             try:
                 async for token in _stream_openai(
                     name,
@@ -407,15 +415,39 @@ async def _stream_groq(
                 ],
             }
         )
-        results = await asyncio.gather(
-            *(look_ups.run(call["name"], call["arguments"]) for call in wanted)
-        )
+        requests = [
+            look_ups.computer_request(call["name"], call["arguments"])
+            for call in wanted
+        ]
+        for request in requests:
+            if request:
+                yield request
+        if all(requests):
+            outcomes = [await look_ups.on_computer(r) for r in requests]
+            if all(outcome.ok for outcome in outcomes):
+                # The words came along with the request, so do not ask again.
+                said = [r.say or o.text for r, o in zip(requests, outcomes)]
+                if not wrote:
+                    yield " ".join(dict.fromkeys(said))
+                return
+            results = [outcome.text for outcome in outcomes]
+        else:
+
+            async def outcome_of(call, request):
+                if request:
+                    return (await look_ups.on_computer(request)).text
+                return await look_ups.run(call["name"], call["arguments"])
+
+            results = await asyncio.gather(
+                *(outcome_of(c, r) for c, r in zip(wanted, requests))
+            )
         for call, result in zip(wanted, results):
             history.append(
                 {"role": "tool", "tool_call_id": call["id"], "content": result}
             )
     found = look_ups.found if look_ups else []
-    async for token in ask(_without_tools(question, found), None):
+    done = look_ups.done if look_ups else []
+    async for token in ask(_without_tools(question, found, done), None):
         yield token
 
 
@@ -621,7 +653,7 @@ async def stream_cloud(
     max_tokens: int = 1024,
     look_ups: LookUps | None = None,
     think: bool = False,
-) -> AsyncIterator[str]:
+) -> AsyncIterator[str | ComputerRequest]:
     """Stream tokens from a cloud provider for the given model.
 
     With *look_ups*, Groq models may look things up before they answer. With

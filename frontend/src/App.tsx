@@ -13,6 +13,7 @@ import { fetchModels, fetchServerInfo, fetchSavings, submitSavings, isTauri } fr
 import { OptInModal } from './components/OptInModal';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { track, hashId } from './lib/analytics';
+import { watchComputer } from './lib/computer';
 import { offerAnalyticsChoice } from './lib/analytics-invitation';
 
 export default function App() {
@@ -52,6 +53,9 @@ export default function App() {
     if (settings.theme === 'dark') root.classList.add('dark');
     else if (settings.theme === 'light') root.classList.add('light');
   }, [settings.theme]);
+
+  // The desktop app has its own way to the computer.
+  useEffect(() => (isTauri() ? undefined : watchComputer()), []);
 
   // Sync overlay conversations into the main app
   const importOverlay = useAppStore((s) => s.importOverlayConversation);

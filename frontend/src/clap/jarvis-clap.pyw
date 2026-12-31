@@ -1,5 +1,7 @@
 """Jarvis clap helper for Windows: clap twice and Jarvis opens.
 
+It also does things on this computer when the Jarvis page asks for them.
+
 One file without extra packages, run by Python from the Microsoft Store. It
 must stay a script: Smart App Control blocks unsigned programs, but not scripts
 run by a signed one. Sound is only measured for loudness, never saved or sent.
@@ -483,6 +485,7 @@ class Settings:
         self.sensitivity = 2
         self.games = ["cs2", "csgo"]
         self.autostart = True
+        self.control = True
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -491,6 +494,7 @@ class Settings:
             self.sensitivity = saved["sensitivity"]
         self.games = [str(game) for game in saved.get("games", self.games)]
         self.autostart = bool(saved.get("autostart", True))
+        self.control = bool(saved.get("control", True))
 
     def save(self):
         values = {k: v for k, v in vars(self).items() if k != "path"}
@@ -668,6 +672,555 @@ class Helper:
                 break
         self.jarvis.close_failed()
         return False
+
+
+class CannotDo(Exception):
+    """Why something did not work, in words that Jarvis can say."""
+
+
+def words_of(text):
+    """The words of a name in small letters, without the ones that say little."""
+    words = "".join(c if c.isalnum() else " " for c in text.lower()).split()
+    return [w for w in words if w not in ("the", "app", "program", "application")]
+
+
+def best_match(wanted, names, guess=False):
+    """The name that *wanted* means, or None; a *guess* may be spelled differently."""
+    want = words_of(wanted)
+    if not want:
+        return None
+    known = {name: words_of(name) for name in names}
+    skip = {"uninstall", "remove", "readme", "manual", "help", "website"} - set(want)
+    known = {name: words for name, words in known.items() if not skip & set(words)}
+    joined = "".join(want)
+    for fits in (
+        lambda words: "".join(words) == joined,
+        lambda words: set(want) <= set(words),
+        lambda words: len(joined) > 3 and joined in "".join(words),
+    ):
+        found = [name for name, words in known.items() if fits(words)]
+        if found:
+            return min(found, key=len)
+    if not guess:
+        return None
+    import difflib
+
+    spelled = {"".join(words): name for name, words in known.items()}
+    close = difflib.get_close_matches(joined, spelled, 1, 0.75)
+    return spelled[close[0]] if close else None
+
+
+class KeyInput(ctypes.Structure):
+    _fields_ = [
+        ("key", c_uint16),
+        ("scan", c_uint16),
+        ("flags", c_uint32),
+        ("time", c_uint32),
+        ("extra", ctypes.c_size_t),
+    ]
+
+
+class AnyInput(ctypes.Union):
+    # The size of the largest kind, which is that of a mouse move.
+    _fields_ = [("key", KeyInput), ("room", ctypes.c_size_t * 4)]
+
+
+class Input(ctypes.Structure):
+    _fields_ = [("kind", c_uint32), ("of", AnyInput)]
+
+
+KEYS = {
+    **{"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B},
+    **{"windows": 0x5B, "enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B},
+    **{"tab": 0x09, "space": 0x20, "backspace": 0x08, "delete": 0x2E, "insert": 0x2D},
+    **{
+        "home": 0x24,
+        "end": 0x23,
+        "pageup": 0x21,
+        "pagedown": 0x22,
+        "printscreen": 0x2C,
+    },
+    **{"left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28},
+    **{f"f{n}": 0x6F + n for n in range(1, 13)},
+    **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+}
+# Without this mark Windows takes them for the keys of the number pad.
+EXTENDED_KEYS = {0x5B, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x2C, 0x25, 0x26, 0x27, 0x28}
+
+# Parts of Windows, whose names in the Start menu depend on its language.
+WINDOWS_PLACES = {
+    "settings": "ms-settings:",
+    "windows settings": "ms-settings:",
+    "bluetooth settings": "ms-settings:bluetooth",
+    "sound settings": "ms-settings:sound",
+    "display settings": "ms-settings:display",
+    "calculator": "calc.exe",
+    "notepad": "notepad.exe",
+    "paint": "mspaint.exe",
+    "task manager": "taskmgr.exe",
+    "control panel": "control.exe",
+    "file explorer": "explorer.exe",
+    "files": "explorer.exe",
+    "camera": "microsoft.windows.camera:",
+    "microsoft store": "ms-windows-store:",
+    "downloads": "shell:Downloads",
+    "documents": "shell:Personal",
+    "desktop": "shell:Desktop",
+    "pictures": "shell:My Pictures",
+    "music folder": "shell:My Music",
+    "videos": "shell:My Video",
+    "recycle bin": "shell:RecycleBinFolder",
+}
+
+
+class Computer:
+    """Does on this computer what Jarvis asks for, one named thing at a time."""
+
+    WAIT_KEY = 0x86  # F23: on no keyboard, and it does not call Jarvis like F24.
+    MEDIA = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2}
+    MUTE, VOLUME_DOWN, VOLUME_UP = 0xAD, 0xAE, 0xAF
+    MINIMIZE, MAXIMIZE = 6, 3
+    POWER_WAIT = 20
+    NO_CONSOLE = 0x08000000
+    # What is typed there runs as a command, and hearing is never certain.
+    CONSOLES = ("cmd", "powershell", "pwsh", "windowsterminal", "conhost", "wt")
+    NOT_WINDOWS = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+
+    def __init__(self, helper):
+        self.helper = helper
+        self.busy = threading.Lock()
+        self.store_apps = {}
+        self.power_timer = None
+        self.opening = None  # When something was opened, and the windows then.
+        self.api = api = ctypes.WinDLL("user32")
+        self.kernel = ctypes.WinDLL("kernel32")
+        self.visitor = ctypes.WINFUNCTYPE(c_int, c_void_p, c_ssize_t)
+        api.EnumWindows.argtypes = [self.visitor, c_ssize_t]
+        api.GetForegroundWindow.restype = c_void_p
+        api.SendInput.argtypes = [c_uint32, c_void_p, c_int]
+        api.PostMessageW.argtypes = [c_void_p, c_uint32, c_void_p, c_void_p]
+        api.ShowWindowAsync.argtypes = [c_void_p, c_int]
+        api.GetWindowLongW.argtypes = [c_void_p, c_int]
+        api.GetWindowThreadProcessId.argtypes = [c_void_p, c_void_p]
+        for name in ("GetClassNameW", "GetWindowTextW"):
+            getattr(api, name).argtypes = [c_void_p, ctypes.c_wchar_p, c_int]
+        for name in ("IsWindow", "IsWindowVisible", "IsIconic", "SetForegroundWindow"):
+            getattr(api, name).argtypes = [c_void_p]
+        self.kernel.OpenProcess.argtypes = [c_uint32, c_int, c_uint32]
+        self.kernel.OpenProcess.restype = c_void_p
+        self.kernel.CloseHandle.argtypes = [c_void_p]
+        self.kernel.QueryFullProcessImageNameW.argtypes = [
+            c_void_p,
+            c_uint32,
+            ctypes.c_wchar_p,
+            c_void_p,
+        ]
+        self.actions = {
+            "open_app": self.open_app,
+            "close_app": self.close_app,
+            "open_website": self.open_website,
+            "type_text": self.type_text,
+            "press_keys": self.press_keys,
+            "volume": self.volume,
+            "media": self.media,
+            "window": self.window,
+            "power": self.power,
+        }
+
+    def do(self, action, value):
+        """Do it; gives whether it worked and what to tell Jarvis."""
+        if not self.helper.settings.control:
+            return False, "The user turned computer control off in the clap helper."
+        if self.helper.playing:
+            # Keys pressed by a program can look like cheating to a game.
+            return False, "Not while a game is running."
+        work = self.actions.get(action)
+        if not work:
+            return False, "The clap helper on this computer is too old for that."
+        with self.busy:
+            try:
+                return True, work(value.strip())
+            except CannotDo as reason:
+                return False, str(reason)
+            except Exception as error:
+                self.helper.say(f"Could not do {action}: {error!r}", important=True)
+                return False, "Windows did not allow it."
+
+    # Windows and keys
+
+    def _windows(self):
+        """The windows a person sees, the front one first, without Jarvis."""
+        found = []
+        text = ctypes.create_unicode_buffer(512)
+
+        def visit(window, _):
+            tool = self.api.GetWindowLongW(window, -20) & 0x80
+            if tool or not self.api.IsWindowVisible(window) or self._cloaked(window):
+                return 1
+            self.api.GetClassNameW(window, text, 512)
+            if text.value in self.NOT_WINDOWS:
+                return 1
+            self.api.GetWindowTextW(window, text, 512)
+            title = text.value
+            if title and title != TITLE and not title.startswith("OpenJarvis"):
+                found.append((window, title))
+            return 1
+
+        self.api.EnumWindows(self.visitor(visit), 0)
+        return found
+
+    @staticmethod
+    def _cloaked(window):
+        """Store apps that sleep count as visible, but are not on the screen."""
+        hidden = c_int()
+        try:
+            ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(
+                c_void_p(window), 14, byref(hidden), sizeof(hidden)
+            )
+        except (OSError, AttributeError):
+            return False
+        return bool(hidden.value)
+
+    def _program(self, window):
+        """Name of the program a window belongs to."""
+        number = c_uint32()
+        self.api.GetWindowThreadProcessId(window, byref(number))
+        process = self.kernel.OpenProcess(0x1000, 0, number)
+        if not process:
+            return ""
+        path = ctypes.create_unicode_buffer(1024)
+        self.kernel.QueryFullProcessImageNameW(
+            process, 0, path, byref(c_uint32(len(path)))
+        )
+        self.kernel.CloseHandle(process)
+        return program_name(path.value.rpartition("\\")[2])
+
+    def _windows_of(self, name):
+        """The windows of one program, by its file or the end of the title.
+
+        Only the end: a web page about Discord is not Discord.
+        """
+        want = words_of(name)
+        found = []
+        for window, title in self._windows() if want else []:
+            end = title.replace("\u2014", " - ").replace("|", " - ").split(" - ")[-1]
+            program = "".join(words_of(self._program(window)))
+            if program == "".join(want) or set(want) <= set(words_of(end)):
+                found.append(window)
+        return found
+
+    def _bring_forward(self, window):
+        if self.api.IsIconic(window):
+            self.api.ShowWindowAsync(window, JarvisWindow.RESTORE)
+        if self.api.GetForegroundWindow() != window:
+            # Windows only lets the program with the latest key press do this.
+            self._send([(self.WAIT_KEY, 0, 0), (self.WAIT_KEY, 0, 2)])
+            self.api.SetForegroundWindow(window)
+            time.sleep(0.3)
+        if self.api.GetForegroundWindow() != window:
+            raise CannotDo("Windows did not let me bring that window to the front.")
+
+    def _target(self):
+        """The window the user means: the front one, or the one behind Jarvis."""
+        windows = [w for w, _ in self._windows() if not self.api.IsIconic(w)]
+        if not windows:
+            raise CannotDo("No other window is open.")
+        return windows[0]
+
+    def _send(self, keys):
+        """Press and release keys, given as (key, character, flags)."""
+        inputs = (Input * len(keys))()
+        for item, (key, scan, flags) in zip(inputs, keys):
+            item.kind = 1
+            item.of.key = KeyInput(key=key, scan=scan, flags=flags)
+        if self.api.SendInput(len(keys), inputs, sizeof(Input)) != len(keys):
+            raise CannotDo("Windows did not let me press keys.")
+
+    def _tap(self, key, times=1):
+        self._send([(key, 0, 0), (key, 0, 2)] * times)
+
+    def _wait_for_opened(self):
+        """After "open Notepad and type hello" its window needs a moment."""
+        if not self.opening:
+            return
+        since, before = self.opening
+        self.opening = None
+        while time.monotonic() - since < 8:
+            if {window for window, _ in self._windows()} - before:
+                time.sleep(0.7)  # Until it takes keys.
+                return
+            time.sleep(0.2)
+
+    def _start(self, target):
+        self.opening = time.monotonic(), {window for window, _ in self._windows()}
+        self._tap(self.WAIT_KEY)  # So that the new window may come to the front.
+        self.api.AllowSetForegroundWindow(-1)
+        os.startfile(target)
+
+    def _ready_for_keys(self):
+        self._wait_for_opened()
+        window = self._target()
+        if self._program(window) in self.CONSOLES:
+            raise CannotDo("I do not type into command windows, to be safe.")
+        self._bring_forward(window)
+
+    # What he can do
+
+    def open_app(self, name):
+        place = WINDOWS_PLACES.get(" ".join(words_of(name)))
+        # A folder may share its name with a window: always open that.
+        windows = [] if place and place.startswith("shell:") else self._windows_of(name)
+        if windows:
+            self._bring_forward(windows[0])
+            return f"{name} was already open and is in front now."
+        target, known = place, name
+        if not target:
+            apps = shortcuts()
+            known = best_match(name, apps)
+            if not known:
+                if not best_match(name, self.store_apps):
+                    self.store_apps = store_apps() or self.store_apps
+                apps = {**apps, **self.store_apps}
+                # Names are often misheard.
+                known = best_match(name, apps) or best_match(name, apps, guess=True)
+            if not known:
+                raise CannotDo(f"No app called {name} was found on this computer.")
+            target = apps[known]
+        self._start(target)
+        return f"{known} is opening."
+
+    def close_app(self, name):
+        windows = self._windows_of(name)
+        if not windows:
+            raise CannotDo(f"No open window of {name} was found.")
+        for window in windows:
+            self.api.PostMessageW(window, JarvisWindow.CLOSE, None, None)
+        for _ in range(20):
+            time.sleep(0.1)
+            if not any(self.api.IsWindowVisible(window) for window in windows):
+                return f"{name} is closed."
+        raise CannotDo(f"{name} is still open. It may be asking whether to save.")
+
+    def open_website(self, address):
+        if "://" not in address:
+            address = "https://" + address
+        parts = urlsplit(address)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise CannotDo("That is not the address of a website.")
+        self._start(address)
+        return f"{parts.hostname} is opening."
+
+    def type_text(self, text):
+        if not text:
+            raise CannotDo("There was nothing to type.")
+        self._ready_for_keys()
+        units = text.replace("\r", "").encode("utf-16-le")
+        for i in range(0, len(units), 2):
+            unit = int.from_bytes(units[i : i + 2], "little")
+            if unit == 10:
+                # In a chat a plain Enter would send half of the message.
+                shift, enter = KEYS["shift"], KEYS["enter"]
+                self._send([(shift, 0, 0), (enter, 0, 0), (enter, 0, 2), (shift, 0, 2)])
+            else:
+                self._send([(0, unit, 4), (0, unit, 4 | 2)])
+        return "Typed. It is not sent: that needs the enter key."
+
+    def press_keys(self, names):
+        parts = names.lower().replace(" ", "").split("+")
+        keys = [KEYS.get(part) for part in parts]
+        if None in keys or len(keys) > 4:
+            raise CannotDo(f"I do not know the keys {names}.")
+        if KEYS["win"] not in keys:  # Those are for Windows, not for a window.
+            self._ready_for_keys()
+        mark = [(key, 0, int(key in EXTENDED_KEYS)) for key in keys]
+        self._send(mark + [(key, 0, flags | 2) for key, _, flags in reversed(mark)])
+        return f"Pressed {names}."
+
+    def volume(self, value):
+        if value == "mute":
+            self._tap(self.MUTE)
+            return "The sound was switched off, or on again if it was off."
+        if value in ("up", "down"):
+            self._tap(self.VOLUME_UP if value == "up" else self.VOLUME_DOWN, 5)
+            return f"The volume went {value} by ten percent."
+        digits = value.rstrip(" %")
+        if not digits.isdecimal() or int(digits) > 100:
+            raise CannotDo("The volume goes from 0 to 100.")
+        # One press is two percent: go to the bottom, then up.
+        self._tap(self.VOLUME_DOWN, 50)
+        if int(digits) > 1:
+            self._tap(self.VOLUME_UP, round(int(digits) / 2))
+        return f"The volume is about {digits} percent."
+
+    def media(self, value):
+        key = self.MEDIA.get(value)
+        if not key:
+            raise CannotDo("I can play, pause, stop, or go to the next or last song.")
+        self._tap(key)
+        return f"Pressed the {value.replace('_', ' ')} key."
+
+    def window(self, value):
+        if value == "show_desktop":
+            return self.press_keys("win+d")
+        if value == "screenshot":
+            self.press_keys("win+printscreen")
+            return "The screenshot is in the Screenshots folder, inside Pictures."
+        if value == "close":
+            self.api.PostMessageW(self._target(), JarvisWindow.CLOSE, None, None)
+            return "The window was asked to close."
+        modes = {"minimize": self.MINIMIZE, "maximize": self.MAXIMIZE}
+        if value not in modes:
+            raise CannotDo("I can minimize, maximize or close a window.")
+        self.api.ShowWindowAsync(self._target(), modes[value])
+        return "Done."
+
+    def power(self, value):
+        if value == "lock":
+            self.api.LockWorkStation()
+            return "The computer is locked."
+        if value == "cancel":
+            if not self.power_timer or not self.power_timer.is_alive():
+                raise CannotDo("The computer was not about to turn off.")
+            self.power_timer.cancel()
+            return "The computer stays on."
+        ways = {
+            "sleep": lambda: ctypes.WinDLL("powrprof").SetSuspendState(0, 0, 0),
+            # At once, because Windows closes unsaved work after a longer wait.
+            "shut_down": lambda: self._shutdown("/s"),
+            "restart": lambda: self._shutdown("/r"),
+        }
+        if value not in ways:
+            raise CannotDo("I can lock, sleep, restart or shut down.")
+        if self.power_timer:
+            self.power_timer.cancel()
+        self.power_timer = threading.Timer(self.POWER_WAIT, ways[value])
+        self.power_timer.daemon = True
+        self.power_timer.start()
+        name = value.replace("_", " ")
+        self.helper.say(f"This computer will {name} in a moment.", important=True)
+        return (
+            f"The computer will {name} in {self.POWER_WAIT} seconds. The user can "
+            "still say cancel."
+        )
+
+    def _shutdown(self, how):
+        subprocess.Popen(["shutdown", how, "/t", "0"], creationflags=self.NO_CONSOLE)
+
+
+def shortcuts():
+    """The programs in the Start menu and on the desktop, by name."""
+    menu = r"Microsoft\Windows\Start Menu\Programs"
+    places = [
+        Path(os.environ.get("PUBLIC", "")) / "Desktop",
+        Path.home() / "Desktop",
+        Path.home() / "OneDrive" / "Desktop",
+        Path(os.environ.get("PROGRAMDATA", "")) / menu,
+        Path(os.environ.get("APPDATA", "")) / menu,
+    ]
+    found = {}
+    for place in places:
+        if not place.is_absolute():
+            continue
+        # On the desktop there may be folders full of the user's own files.
+        for path in place.glob("*" if place.name == "Desktop" else "**/*"):
+            # Games of Steam are .url files.
+            if path.suffix.lower() in (".lnk", ".url", ".appref-ms"):
+                found[path.stem] = str(path)
+    return found
+
+
+def store_apps():
+    """Every app Windows knows, also those from the Microsoft Store. Slow."""
+    command = (
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+        "Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID }"
+    )
+    try:
+        answer = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True,
+            timeout=8,
+            creationflags=Computer.NO_CONSOLE,
+        ).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    pairs = [line.split("\t") for line in answer.splitlines() if "\t" in line]
+    return {pair[0]: r"shell:AppsFolder" + "\\" + pair[1].strip() for pair in pairs}
+
+
+CONTROL_PORT = 47615  # The Jarvis page asks here; it knows the same number.
+
+
+def serve_computer(computer, url, port=CONTROL_PORT):
+    """Let the Jarvis page, and no other page, ask for things on this computer."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Door(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def _allowed(self):
+            # Browsers always tell the truth here, so another website cannot
+            # pretend. The host stops one that points its own name at us.
+            return (
+                self.headers.get("Origin") == url
+                and self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+            )
+
+        def _answer(self, status, values=None):
+            body = json.dumps(values or {}).encode()
+            self.send_response(status)
+            if status != 403:
+                self.send_header("Access-Control-Allow-Origin", url)
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_OPTIONS(self):
+            self._answer(200 if self._allowed() else 403)
+
+        def do_GET(self):
+            if not self._allowed():
+                return self._answer(403)
+            self._answer(200, {"ready": computer.helper.settings.control})
+
+        def do_POST(self):
+            if not self._allowed():
+                return self._answer(403)
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                asked = json.loads(self.rfile.read(size) if 0 < size < 20000 else "")
+                action, value = str(asked["action"]), str(asked.get("value") or "")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self._answer(400)
+            worked, text = computer.do(action, value)
+            self._answer(200, {"ok": worked, "text": text})
+
+        def log_message(self, *_):
+            pass  # There is no console to write to.
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        # On Windows this would let a second program take the same port.
+        allow_reuse_address = False
+
+    return Server(("127.0.0.1", port), Door)
+
+
+def start_control(helper, url):
+    """Open the door for the Jarvis page, without holding up the start."""
+
+    def run():
+        for _ in range(60):
+            try:
+                serve_computer(Computer(helper), url).serve_forever()
+            except OSError:
+                time.sleep(2)  # The helper this one replaces may still end.
+        helper.say("I can't control this computer: my port is taken.", important=True)
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 class IconData(ctypes.Structure):
@@ -888,6 +1441,7 @@ def show_window(helper, quiet, only):
         settings.sensitivity = level.get()
         settings.games = [g.strip() for g in games.get().split(",") if g.strip()]
         settings.autostart = autostart.get()
+        settings.control = control.get()
         settings.save()
 
     def switch_autostart():
@@ -924,6 +1478,14 @@ def show_window(helper, quiet, only):
         command=switch_autostart,
         **choice,
     ).pack(fill="x", pady=(10, 0))
+    control = tk.BooleanVar(root, settings.control)
+    tk.Checkbutton(
+        root,
+        text="Let Jarvis control this computer",
+        variable=control,
+        command=save,
+        **choice,
+    ).pack(fill="x")
     tk.Label(
         root,
         text="You can close this window: I keep listening.\n"
@@ -1046,6 +1608,7 @@ def main():
     set_autostart(settings.autostart)
     helper = Helper(settings, JarvisWindow(JARVIS_URL))
     helper.start()
+    start_control(helper, JARVIS_URL)
     show_window(helper, quiet, only)
 
 

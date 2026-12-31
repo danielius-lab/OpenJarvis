@@ -13,6 +13,13 @@ import re
 from datetime import datetime
 from typing import Any, Dict, List
 
+from openjarvis.server.computer import (
+    COMPUTER_TOOL,
+    TOOL_NAME,
+    ComputerRequest,
+    ComputerResult,
+)
+
 logger = logging.getLogger(__name__)
 
 LOOK_UP_RULES = (
@@ -104,12 +111,40 @@ def _weather(city: str, now: datetime) -> str:
 
 
 class LookUps:
-    """The things looked up for one answer."""
+    """The things looked up, and done on the computer, for one answer."""
 
-    def __init__(self, now: datetime) -> None:
+    def __init__(self, now: datetime, computer: bool = False) -> None:
         self.now = now
+        self.computer = computer  # Whether the user's computer can be reached.
         self.started = asyncio.Event()
         self.found: List[str] = []
+        self.done: List[str] = []
+
+    @property
+    def may_control(self) -> bool:
+        """A web page that was just read must not be able to control the computer."""
+        return self.computer and not self.found
+
+    @property
+    def tools(self) -> List[Dict[str, Any]]:
+        """What the model may use now."""
+        return [*TOOLS, COMPUTER_TOOL] if self.may_control else TOOLS
+
+    def computer_request(self, name: str, arguments: str) -> ComputerRequest | None:
+        """What to send to the computer for this call, if that is what it is."""
+        if name != TOOL_NAME or not self.may_control:
+            return None
+        try:
+            return ComputerRequest(arguments)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    async def on_computer(self, request: ComputerRequest) -> ComputerResult:
+        """Wait until the computer has done it."""
+        result = await request.result()
+        worked = "worked" if result.ok else "did not work"
+        self.done.append(f"{request.action} {request.value} {worked}: {result.text}")
+        return result
 
     async def run(self, name: str, arguments: str) -> str:
         """Do what the model asked for. Never raises."""
