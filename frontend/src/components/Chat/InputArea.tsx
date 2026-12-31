@@ -13,7 +13,7 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
-import { isWakeLine, WAKE_REPLY } from '../../lib/wake-line';
+import { CALL_REPLY, isForJarvis, isJustCalled, isWakeLine, WAKE_REPLY } from '../../lib/wake-line';
 import { useTalkStore } from '../../lib/talk';
 import { useTtsStore } from '../../lib/tts';
 import type {
@@ -82,6 +82,11 @@ function useResearchCorpusSync(enabled: boolean): {
 
   return state;
 }
+
+/** After calling him, this long for the first words without his name. */
+const CALLED_MS = 30_000;
+/** Do not keep the microphone on forever when nobody needs him. */
+const UNUSED_MS = 10 * 60_000;
 
 /** `voiceOnly`: runs a spoken conversation; answers are always read aloud. */
 export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
@@ -255,6 +260,8 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
     try {
       if (!deepResearch && isWakeLine(content)) {
         accumulatedContent = WAKE_REPLY;
+      } else if (!deepResearch && spoken && isJustCalled(content)) {
+        accumulatedContent = CALL_REPLY;
       } else if (deepResearch) {
         for await (const ev of streamResearch(
           content,
@@ -568,24 +575,45 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
   const ttsState = useTtsStore((s) => s.state);
   const setLive = (on: boolean) => useTalkStore.setState({ live: on });
 
+  // When somebody last tapped, clapped or said his name.
+  const calledAtRef = useRef(-Infinity);
+  /** Whether the next words are for him even without his name. */
+  const invitedRef = useRef(false);
+  const call = useCallback(() => {
+    calledAtRef.current = performance.now();
+    invitedRef.current = true;
+  }, []);
+
   const listen = useCallback(async () => {
+    const quietFor = performance.now() - calledAtRef.current;
+    if (quietFor >= UNUSED_MS) {
+      setLive(false);
+      toast('Jarvis stopped listening. Tap to talk again.');
+      return;
+    }
+    const called = invitedRef.current && quietFor < CALLED_MS;
+    useTalkStore.setState({ called });
     const started = await startRecording((verdict) => {
       if (verdict === 'silent') {
-        cancelRecording();
-        setLive(false);
-        toast('Jarvis stopped listening. Tap to talk again.');
+        invitedRef.current = false;
+        cancelRecording(); // The loop below goes on waiting for his name.
         return;
       }
       stopRecording()
-        .then((text) => {
-          // Nothing understood: the loop below simply listens again.
-          if (text.trim() && useTalkStore.getState().live) void sendRef.current(text.trim());
+        .then((heard) => {
+          const text = heard.trim();
+          // Nothing for him: the loop below simply listens again.
+          if (!text || !useTalkStore.getState().live) return;
+          if (!called && !isForJarvis(text)) return;
+          call();
+          invitedRef.current = isJustCalled(text) || isWakeLine(text);
+          void sendRef.current(text);
         })
         .catch(() => setLive(false)); // The message is shown by useSpeech.
     });
     if (!started) setLive(false);
     else if (!useTalkStore.getState().live) cancelRecording();
-  }, [startRecording, stopRecording, cancelRecording]);
+  }, [startRecording, stopRecording, cancelRecording, call]);
 
   // The conversation loop: whenever nobody is busy, it is the person's turn.
   // The short delay keeps the end of his voice out of the microphone.
@@ -595,15 +623,17 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
     return () => clearTimeout(timer);
   }, [live, speechState, ttsState, streamState.isStreaming, listen]);
 
-  // A typed message takes the turn: do not record while he answers it.
+  // A typed message or a clap takes the turn: do not record while he answers.
   useEffect(() => {
-    if (streamState.isStreaming && speechState === 'recording') cancelRecording();
-  }, [streamState.isStreaming, speechState, cancelRecording]);
+    const answering = streamState.isStreaming || ttsState !== 'idle';
+    if (answering && speechState === 'recording') cancelRecording();
+  }, [streamState.isStreaming, ttsState, speechState, cancelRecording]);
 
   const interrupt = useCallback(() => {
+    call();
     useTtsStore.getState().stop();
     if (abortRef.current) stopStreaming();
-  }, [stopStreaming]);
+  }, [stopStreaming, call]);
 
   /** Start a live conversation, or end it. */
   const handleMicClick = useCallback(() => {
@@ -625,7 +655,7 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
     });
   }, [speechState, micDisabled, handleMicClick, interrupt]);
   useEffect(() => () => useTalkStore.setState({
-    state: 'idle', live: false, toggle: null, interrupt: null,
+    state: 'idle', live: false, called: false, toggle: null, interrupt: null,
   }), []);
   // Leaving a spoken conversation silences him.
   useEffect(() => () => {

@@ -2,9 +2,8 @@ import { useEffect, useRef } from 'react';
 import { CLAP_KEY, openedByClap } from '../lib/clap-helper';
 import { useTalkStore } from '../lib/talk';
 import { prepareReply, useTtsStore } from '../lib/tts';
-import { WAKE_REPLY } from '../lib/wake-line';
+import { CALL_REPLY, WAKE_REPLY } from '../lib/wake-line';
 
-const CLAP_REPLY = 'Yes, sir?';
 /** Browsers refuse sound until a key or click; the helper presses one soon. */
 const KEY_WAIT_MS = 4000;
 
@@ -17,13 +16,15 @@ export function useClap(awake: boolean) {
 
   useEffect(() => {
     if (!awake) return;
-    void prepareReply(CLAP_REPLY);
+    void prepareReply(CALL_REPLY);
     const answer = () => {
-      const { live, toggle } = useTalkStore.getState();
-      const reply = welcome.current ? WAKE_REPLY : CLAP_REPLY;
+      const { live, state, toggle, interrupt } = useTalkStore.getState();
+      if (!toggle || (live && state !== 'recording')) return;
+      const reply = welcome.current ? WAKE_REPLY : CALL_REPLY;
       welcome.current = false;
-      if (live || !toggle) return;
-      toggle();
+      // While he waits for his name, a clap calls him just as well.
+      if (live) interrupt?.();
+      else toggle();
       useTtsStore.getState().startReply('clap').finish(reply);
     };
     const onKey = (event: KeyboardEvent) => {
