@@ -6,16 +6,19 @@ import { isWakeLine } from '../lib/wake-line';
 
 /**
  * Always English, like his voice: left to guess, he takes an accent for another
- * language and writes nonsense. The hint is for names and lines he should know.
+ * language and writes nonsense. The hint teaches him his name.
+ * Noise can come back as the hint itself, so it must be something nobody says.
  */
-const HEARING = { language: 'en', hotwords: "Hey Jarvis. Wake up, daddy's home." };
+const HINT = "The assistant's name is Jarvis.";
+const HINT_ECHO = /the assistant['\u2019]s name is jarvis\W*/gi;
+const HEARING = { language: 'en', hotwords: HINT };
 
 function transcribe(blob: Blob) {
   return transcribeAudio(blob, undefined, {
     ...HEARING,
     // Choosing a local model keeps the recordings private as well.
     online: useAppStore.getState().selectedModel.startsWith('groq/'),
-  }).then((result) => result.text);
+  }).then((result) => result.text.replace(HINT_ECHO, '').trim());
 }
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';

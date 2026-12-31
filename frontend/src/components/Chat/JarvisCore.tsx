@@ -39,6 +39,7 @@ export function useJarvis(thinking: boolean) {
   const ttsState = useTtsStore((s) => s.state);
   const talkState = useTalkStore((s) => s.state);
   const live = useTalkStore((s) => s.live);
+  const called = useTalkStore((s) => s.called);
   const toggleTalk = useTalkStore((s) => s.toggle);
   const interrupt = useTalkStore((s) => s.interrupt);
 
@@ -49,7 +50,9 @@ export function useJarvis(thinking: boolean) {
   const busy = mode === 'speaking' || (mode === 'thinking' && live);
   return {
     mode,
-    label: mode === 'idle' && !toggleTalk ? 'Jarvis' : LABELS[mode],
+    label: mode === 'idle' && !toggleTalk ? 'Jarvis'
+      : mode === 'listening' && !called ? 'Say "Jarvis" to ask... tap to end'
+      : LABELS[mode],
     canTap: busy || (toggleTalk !== null && mode !== 'thinking'),
     tap: () => (busy ? interrupt?.() : toggleTalk?.()),
   };

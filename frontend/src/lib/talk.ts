@@ -6,6 +6,8 @@ interface TalkStore {
   state: SpeechState;
   /** A spoken conversation is on: Jarvis listens again after each answer. */
   live: boolean;
+  /** He was just called, so the next words are for him even without his name. */
+  called: boolean;
   /** Start or end the conversation; null while the microphone cannot be used. */
   toggle: (() => void) | null;
   /** Cut Jarvis off, whether he is thinking or speaking. */
@@ -15,6 +17,7 @@ interface TalkStore {
 export const useTalkStore = create<TalkStore>(() => ({
   state: 'idle',
   live: false,
+  called: false,
   toggle: null,
   interrupt: null,
 }));
