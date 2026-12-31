@@ -43,7 +43,9 @@ _GROQ_PREFIX = "groq/"
 
 # Offered in the chat page as soon as GROQ_API_KEY is set.
 GROQ_MODEL = "groq/openai/gpt-oss-120b"
-_GROQ_HEARING_MODEL = "whisper-large-v3"
+# The best first. The free limit is about 100 recordings a day for each, so the
+# second one doubles that before the weaker local hearing has to take over.
+_GROQ_HEARING_MODELS = ("whisper-large-v3", "whisper-large-v3-turbo")
 
 # HuggingFace orgs that host local-only quantised models — never route to cloud.
 _LOCAL_HF_ORGS = (
@@ -618,18 +620,24 @@ async def transcribe_groq(
     hint: str = "",
 ) -> TranscriptionResult:
     """Turn speech into text with Groq; raises when it cannot answer."""
-    data = {"model": _GROQ_HEARING_MODEL, "response_format": "verbose_json"}
+    data = {"response_format": "verbose_json"}
     if language:
         data["language"] = language
     if hint:
         data["prompt"] = hint
     async with httpx.AsyncClient(timeout=8) as client:
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {_load_keys().get('GROQ_API_KEY', '')}"},
-            data=data,
-            files={"file": (filename, audio)},
-        )
+        for model in _GROQ_HEARING_MODELS:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={
+                    "Authorization": f"Bearer {_load_keys().get('GROQ_API_KEY', '')}"
+                },
+                data={**data, "model": model},
+                files={"file": (filename, audio)},
+            )
+            if resp.is_success:
+                break
+            logger.warning("%s could not hear: HTTP %s", model, resp.status_code)
         resp.raise_for_status()
     body = resp.json()
     segments = body.get("segments")

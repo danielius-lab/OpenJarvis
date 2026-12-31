@@ -33,8 +33,11 @@ export const setMicLevel = (level: number) => {
 const SPEECH_LEVEL = 0.12;
 /** Long enough to stop and think in the middle of a sentence. */
 const PAUSE_MS = 2500;
-/** Leaves time to work out the words before the pause is over. */
-const QUIET_MS = 600;
+/**
+ * Leaves time to work out the words before the pause is over. Not sooner: every
+ * short pause would use up one of the few recordings Groq takes for free a day.
+ */
+const QUIET_MS = 1200;
 const NO_SPEECH_MS = 30000;
 const MAX_MS = 120000;
 
