@@ -9,6 +9,7 @@ import threading
 import time
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -141,23 +142,18 @@ _NO_CACHE_HEADERS = {
 }
 
 
-class _NoCacheStaticFiles(StaticFiles):
-    """StaticFiles subclass that adds no-cache headers to every response."""
+class _AssetFiles(StaticFiles):
+    """The built page's scripts and styles, kept by the browser.
 
-    async def __call__(self, scope, receive, send):
-        async def _send_with_headers(message):
-            if message["type"] == "http.response.start":
-                extra = [(k.encode(), v.encode()) for k, v in _NO_CACHE_HEADERS.items()]
-                # Remove etag and last-modified
-                existing = [
-                    (k, v)
-                    for k, v in message.get("headers", [])
-                    if k.lower() not in (b"etag", b"last-modified")
-                ]
-                message = {**message, "headers": existing + extra}
-            await send(message)
+    Their names change with their content, so a kept copy is never outdated and
+    opening Jarvis does not download them all again.
+    """
 
-        await super().__call__(scope, receive, _send_with_headers)
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 206, 304):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
 
 def create_app(
@@ -557,7 +553,7 @@ def create_app(
         if assets_dir.is_dir():
             app.mount(
                 "/assets",
-                _NoCacheStaticFiles(directory=assets_dir),
+                GZipMiddleware(_AssetFiles(directory=assets_dir)),
                 name="static-assets",
             )
 

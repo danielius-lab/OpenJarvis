@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 from array import array
 from ctypes import byref, c_int, c_ssize_t, c_uint16, c_uint32, c_void_p, sizeof
 from operator import mul, sub
@@ -293,6 +295,7 @@ class JarvisWindow:
     def __init__(self, url):
         self.url = url
         self.host = urlsplit(url).hostname or ""
+        self.others = set()  # Browser windows from before the codespace's.
         self.api = ctypes.WinDLL("user32")
         self.visitor = ctypes.WINFUNCTYPE(c_int, c_void_p, c_ssize_t)
         self.api.EnumWindows.argtypes = [self.visitor, c_ssize_t]
@@ -369,7 +372,10 @@ class JarvisWindow:
         return True
 
     def open(self):
-        page = self.url + "/?clap=1"
+        self._open_page(self.url + "/?clap=1")
+
+    @staticmethod
+    def _open_page(page):
         browser = default_browser()
         if browser:
             subprocess.Popen([browser, f"--app={page}"])
@@ -382,6 +388,38 @@ class JarvisWindow:
         if not self.host.endswith(end):
             return None
         return f"https://{self.host.removesuffix(end)}.github.dev"
+
+    def start_codespace(self):
+        """Open the page that starts the codespace, in a window of its own."""
+        self.others = set(self._find(lambda title: True))
+        self._open_page(self.wake_page())
+
+    def close_codespace(self):
+        """Close that window again: its editor is heavy for a slow computer."""
+        for window in self._find(
+            lambda title: "Codespaces" in title or "Visual Studio Code" in title
+        ):
+            if window not in self.others:
+                self.api.PostMessageW(window, self.CLOSE, None, None)
+
+    def reply(self):
+        """What his address answers without signing in, or None.
+
+        Only good for noticing a change: it differs once he is running.
+        """
+
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *_):
+                return None
+
+        try:
+            opener = urllib.request.build_opener(Stay)
+            with opener.open(self.url, timeout=5) as answer:
+                return answer.status, ""
+        except urllib.error.HTTPError as error:
+            return error.code, (error.headers.get("Location") or "").split("?")[0]
+        except OSError:
+            return None
 
 
 def default_browser():
@@ -463,8 +501,10 @@ class Helper:
     """Listens, watches for games and opens Jarvis; the window shows it."""
 
     # Starting a stopped codespace takes from half a minute to a few minutes.
-    WAKE_TRIES = 10
-    WAKE_PAUSE = 30
+    WAKE_SECONDS = 360
+    LOOK_EVERY = 2
+    TRY_AGAIN = 6
+    TRY_ANYWAY = 20  # In case a look from outside does not show that he is up.
 
     def __init__(self, settings, jarvis):
         self.settings = settings
@@ -583,20 +623,31 @@ class Helper:
         if not page or self.playing or self.stopping.is_set():
             return
         # His codespace is stopped. Opening its page starts it.
-        os.startfile(page)
+        asleep = self.jarvis.reply()
+        self.jarvis.start_codespace()
         self.say(
-            "Jarvis was off. I am starting him, this takes a few minutes.",
+            "Jarvis was off. I am starting him, this can take a minute.",
             important=True,
         )
         self.clapped_again.clear()
-        for _ in range(self.WAKE_TRIES):
-            self.clapped_again.wait(self.WAKE_PAUSE)  # A clap tries at once.
+        started = time.monotonic()
+        next_try, latest_try = started, started + self.TRY_ANYWAY
+        while time.monotonic() - started < self.WAKE_SECONDS:
+            again = self.clapped_again.wait(self.LOOK_EVERY)  # A clap tries at once.
             self.clapped_again.clear()
             if self.stopping.is_set() or self.playing:
                 return
-            if self.jarvis.call() or self._try_open(15):
+            now = time.monotonic()
+            up = now >= next_try and self.jarvis.reply() not in (None, asleep)
+            if not (up or again or now >= latest_try):
+                continue
+            if self.jarvis.call() or self._try_open(12):
+                self.jarvis.close_codespace()
                 self.say("Jarvis is awake.")
                 return
+            # Not yet: do not make windows flash all the time.
+            next_try = time.monotonic() + self.TRY_AGAIN
+            latest_try = time.monotonic() + self.TRY_ANYWAY
         self.say("Jarvis did not start. Look at his GitHub page.", important=True)
 
     def _try_open(self, seconds):
