@@ -1,6 +1,7 @@
 import { Section, SettingRow } from '../components/Settings/parts';
 import { ConnectedApps, GroqRow } from '../components/Settings/ConnectedApps';
 import { ClapHelper } from '../components/Settings/ClapHelper';
+import { ComputerControl } from '../components/Settings/ComputerControl';
 import { PowerSettings } from '../components/Settings/PowerSettings';
 import { UpdateStatus } from '../components/Settings/UpdateStatus';
 import { JarvisVoiceControls } from '../components/Settings/JarvisVoiceControls';
@@ -509,6 +510,7 @@ export function SettingsPage() {
           </Section>
 
           {!desktop && <ConnectedApps />}
+          {!desktop && <ComputerControl />}
           {!desktop && <ClapHelper />}
 
           {!desktop && (

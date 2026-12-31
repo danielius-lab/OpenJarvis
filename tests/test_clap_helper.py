@@ -2,8 +2,12 @@
 
 import importlib.machinery
 import importlib.util
+import json
 import random
+import threading
+from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -218,3 +222,60 @@ def test_a_clap_while_he_is_starting_is_answered(clap, tmp_path):
     helper._open_jarvis()
     assert helper.clapped_again.is_set()
     assert helper.messages.get() == ("I am still opening Jarvis.", True)
+
+
+APPS = ["Spotify", "Uninstall Spotify", "Google Chrome", "Discord", "Counter-Strike 2"]
+
+
+@pytest.mark.parametrize(
+    ("wanted", "found"),
+    [
+        ("spotify", "Spotify"),
+        ("the Chrome app", "Google Chrome"),
+        ("counter strike", "Counter-Strike 2"),
+        ("Diskord", "Discord"),
+        ("Photoshop", None),
+        ("", None),
+    ],
+)
+def test_finds_the_app_that_is_meant(clap, wanted, found):
+    assert clap.best_match(wanted, APPS, guess=True) == found
+    if wanted == "Diskord":
+        assert clap.best_match(wanted, APPS) is None
+
+
+class PretendComputer:
+    def __init__(self, control=True):
+        self.did = []
+        self.helper = SimpleNamespace(settings=SimpleNamespace(control=control))
+
+    def do(self, action, value):
+        self.did.append((action, value))
+        return True, "Fine."
+
+
+def test_only_the_jarvis_page_may_ask(clap):
+    page = "https://my-space-8000.app.github.dev"
+    computer = PretendComputer()
+    server = clap.serve_computer(computer, page, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    here = f"127.0.0.1:{server.server_port}"
+
+    def ask(origin=page, host=here, body='{"action": "volume", "value": "20"}'):
+        door = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        headers = {"Host": host, **({"Origin": origin} if origin else {})}
+        door.request("POST", "/", body, headers)
+        answer = door.getresponse()
+        return answer.status, json.loads(answer.read())
+
+    try:
+        assert ask(origin="https://evil.com") == (403, {})
+        assert ask(origin=None) == (403, {})
+        assert ask(host=f"evil.com:{server.server_port}") == (403, {})
+        assert ask(body="[]") == ask(body="{") == (400, {})
+        assert computer.did == []
+        assert ask() == (200, {"ok": True, "text": "Fine."})
+        assert computer.did == [("volume", "20")]
+    finally:
+        server.shutdown()
+        server.server_close()

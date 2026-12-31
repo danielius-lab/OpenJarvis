@@ -12,6 +12,8 @@ export interface ChatRequest {
   use_tools?: boolean;
   /** The answer will be read aloud: keep it short, without formatting. */
   spoken?: boolean;
+  /** The clap helper on this computer is there to do things on it. */
+  computer?: boolean;
 }
 
 export async function* streamChat(
