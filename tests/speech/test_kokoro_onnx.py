@@ -69,6 +69,14 @@ def test_american_voice_and_speed_limit(tmp_path, created):
     assert created == [(1.0, 2.0, "en-us")]
 
 
+def test_deep_voice_is_lowered_without_slowing_down(tmp_path, created):
+    result = KokoroOnnxTTSBackend(model_dir=str(tmp_path)).synthesize(
+        "Hello", voice_id="jarvis_deep"
+    )
+    assert created == [(pytest.approx(12.4), pytest.approx(1 / 0.93), "en-gb")]
+    assert result.sample_rate == 22320
+
+
 def test_unknown_voice_is_rejected(tmp_path, created):
     with pytest.raises(ValueError, match="Unknown voice"):
         KokoroOnnxTTSBackend(model_dir=str(tmp_path)).synthesize("Hi", voice_id="nope")

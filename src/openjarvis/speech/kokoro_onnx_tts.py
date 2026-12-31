@@ -26,7 +26,14 @@ _DEFAULT_VOICE_ID = "jarvis"
 # to a deeper one for a calm, butler-like delivery.
 _BLENDS: Dict[str, Dict[str, float]] = {
     "jarvis": {"bm_daniel": 0.6, "bm_lewis": 0.4},
+    "jarvis_calm": {"bm_george": 0.6, "bm_lewis": 0.4},
+    "jarvis_deep": {"bm_george": 0.4, "bm_lewis": 0.6},
+    "jarvis_elegant": {"bm_fable": 0.5, "bm_george": 0.5},
 }
+
+# Below 1 is deeper. The audio is played back slower to lower it, and spoken
+# faster to make up for that, so the pace stays the same.
+_DEPTH: Dict[str, float] = {"jarvis_deep": 0.93, "jarvis_elegant": 0.97}
 
 
 @TTSRegistry.register("kokoro_onnx")
@@ -73,6 +80,7 @@ class KokoroOnnxTTSBackend(TTSBackend):
         voice_id = voice_id or _DEFAULT_VOICE_ID
         if voice_id not in self.available_voices():
             raise ValueError(f"Unknown voice: {voice_id}")
+        depth = _DEPTH.get(voice_id, 1.0)
         with self._lock:
             model = self._ensure_model()
             parts = _BLENDS.get(voice_id, {voice_id: 1.0})
@@ -82,9 +90,10 @@ class KokoroOnnxTTSBackend(TTSBackend):
             audio, sample_rate = model.create(
                 text,
                 voice=style,
-                speed=min(max(speed, 0.5), 2.0),
+                speed=min(max(speed / depth, 0.5), 2.0),
                 lang="en-us" if voice_id.startswith("a") else "en-gb",
             )
+        sample_rate = round(sample_rate * depth)
 
         buf = io.BytesIO()
         sf.write(buf, audio, sample_rate, format=output_format.upper())
