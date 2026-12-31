@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Download, Maximize, Minus, Plus, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore } from '../lib/store';
-import { fetchPalace, forgetMemory, layout, restoreCopy, type Dot, type Palace } from '../lib/palace';
+import { MemoryList } from '../components/MemoryList';
+import {
+  changeMemory, fetchPalace, forgetMemory, KINDS, layout, restoreCopy, type Dot, type Kind, type Memory, type Palace,
+} from '../lib/palace';
 import '../styles/memory-palace.css';
 
 const ALL = { x: 0, y: 0, zoom: 1 };
@@ -27,6 +30,7 @@ export function MemoryPage() {
   const [palace, setPalace] = useState<Palace | null>(null);
   const [error, setError] = useState('');
   const [picked, setPicked] = useState<{ topic?: string; id?: string }>({});
+  const [shown, setShown] = useState<Kind | null>(null);
   const [asking, setAsking] = useState(false);
   const [view, setView] = useState(ALL);
   const drag = useRef<{ from: Dot; view: Dot; moved: boolean } | null>(null);
@@ -54,12 +58,14 @@ export function MemoryPage() {
   }, [load]);
 
   const memories = palace?.memories;
-  const map = useMemo(() => layout(memories ?? []), [memories]);
+  const map = useMemo(() => layout((memories ?? []).filter((m) => !shown || m.kind === shown)), [memories, shown]);
   const size = map.radius + 90;
   // Keep the big labels readable on a big map.
   const far = Math.min(1.7, Math.max(1, size / 420 / Math.max(1, view.zoom)));
-  const topic = map.topics.find((t) => t.name === picked.topic);
-  const memory = memories?.find((m) => m.id === picked.id);
+  // A dot can move to another group while it is open.
+  const topic = map.topics.find((t) => (picked.id ? t.memories.some((m) => m.id === picked.id) : t.id === picked.topic));
+  const memory = topic?.memories.find((m) => m.id === picked.id);
+  const list = shown && shown !== 'memory' ? shown : null;
   const labels = (memories?.length ?? 0) <= FEW || view.zoom >= 1.8;
   const pick = (next: { topic?: string; id?: string }) => {
     setAsking(false);
@@ -88,6 +94,22 @@ export function MemoryPage() {
     const box = svg.current.getBoundingClientRect();
     const unit = (2 * size) / Math.min(box.width, box.height);
     setView((v) => ({ ...v, x: start.view.x + dx * unit, y: start.view.y + dy * unit }));
+  };
+
+  const show = (kind: Kind | null) => {
+    setShown(kind);
+    setPicked({});
+    setView(ALL);
+  };
+
+  const change = async (id: string, values: Partial<Memory>) => {
+    try {
+      await changeMemory(id, values);
+      if (values.kind && shown) setShown(values.kind);
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
   };
 
   const forget = async (id: string) => {
@@ -123,7 +145,7 @@ export function MemoryPage() {
   const status = error || (!palace ? 'Opening his memory...'
     : palace.problem && palace.pending ? 'He heard you, but could not save it yet. He will try again by himself.'
     : palace.pending ? 'Saving what you just told him...'
-    : `${palace.memories.length} ${palace.memories.length === 1 ? 'memory' : 'memories'}`);
+    : `He remembers ${palace.memories.length} ${palace.memories.length === 1 ? 'thing' : 'things'}`);
 
   return (
     <div className="mp-page">
@@ -142,6 +164,15 @@ export function MemoryPage() {
         </div>
       </header>
 
+      <div className="mp-kinds" role="group" aria-label="What to show">
+        <button type="button" aria-pressed={!shown} onClick={() => show(null)}>Everything</button>
+        {KINDS.map(({ kind, many }) => (
+          <button key={kind} type="button" data-kind={kind} aria-pressed={shown === kind} onClick={() => show(kind)}>
+            <i aria-hidden="true" />{many} <b>{memories?.filter((m) => m.kind === kind && !m.done).length ?? 0}</b>
+          </button>
+        ))}
+      </div>
+
       <div className="mp-stage">
         <svg
           ref={svg} className="mp-map" viewBox={`${-size} ${-size} ${2 * size} ${2 * size}`} aria-label="Map of memories"
@@ -152,19 +183,19 @@ export function MemoryPage() {
         >
           <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`} data-labels={labels} style={{ '--far': far } as CSSProperties}>
             {map.topics.map((t) => (
-              <g key={t.name} className="mp-topic" data-on={t.name === picked.topic}>
+              <g key={t.id} className="mp-topic" data-kind={t.kind} data-on={t === topic}>
                 <line x1={0} y1={0} x2={t.x} y2={t.y} />
                 {t.memories.map((m) => (
-                  <g key={m.id} className="mp-memory" data-on={m.id === picked.id}>
+                  <g key={m.id} className="mp-memory" data-on={m.id === picked.id} data-done={m.done}>
                     <line x1={t.x} y1={t.y} x2={m.x} y2={m.y} />
-                    <g {...asButton(() => pick({ topic: t.name, id: m.id }))} aria-label={m.text}>
+                    <g {...asButton(() => pick({ id: m.id }))} aria-label={m.text}>
                       <circle className="mp-reach" cx={m.x} cy={m.y} r={20} />
                       <circle className="mp-dot" cx={m.x} cy={m.y} r={7} />
                       <text x={m.x} y={m.y + 22}>{shorten(m.label)}</text>
                     </g>
                   </g>
                 ))}
-                <g {...asButton(() => pick({ topic: t.name }))} aria-label={`${t.name}, ${t.memories.length}`}>
+                <g {...asButton(() => pick({ topic: t.id }))} aria-label={`${t.name}, ${t.memories.length}`}>
                   <circle className="mp-hub" cx={t.x} cy={t.y} r={13 + Math.min(9, t.memories.length)} />
                   <text className="mp-hub-count" x={t.x} y={t.y + 4.5}>{t.memories.length}</text>
                   <text className="mp-hub-name" x={t.x} y={t.y + 16 + 14 * far + Math.min(9, t.memories.length)}>{t.name}</text>
@@ -177,8 +208,12 @@ export function MemoryPage() {
           </g>
         </svg>
 
-        {palace && !palace.memories.length && !palace.pending && (
-          <p className="mp-empty">Nothing here yet. Talk to Jarvis about yourself, and your first dots appear here.</p>
+        {palace && !map.topics.length && !palace.pending && (
+          <p className="mp-empty">
+            {list
+              ? `No ${list}s yet. Tell Jarvis about them, or add one in the list.`
+              : 'Nothing here yet. Talk to Jarvis about yourself, and your first dots appear here.'}
+          </p>
         )}
 
         <div className="mp-zoom">
@@ -187,18 +222,35 @@ export function MemoryPage() {
           <button type="button" aria-label="Show everything" onClick={() => setView(ALL)}><Maximize size={15} /></button>
         </div>
 
+        {list && palace && !topic && (
+          <MemoryList
+            key={list} kind={list} memories={palace.memories.filter((m) => m.kind === list)}
+            onPick={(id) => setPicked({ id })} onChange={change} onAdded={load}
+          />
+        )}
+
         {topic && (
           <aside className="mp-card cc-panel" aria-label={memory ? 'Memory' : topic.name}>
             <button type="button" className="mp-close" aria-label="Close" onClick={() => setPicked({})}><X size={16} /></button>
             <p className="mp-kind">{topic.name}</p>
             {memory ? (
               <>
-                <h2>{memory.text}</h2>
+                <h2 data-done={memory.done}>{memory.text}</h2>
                 {memory.quote && <blockquote>“{memory.quote}”</blockquote>}
                 <p className="mp-when">
-                  {memory.quote ? 'You said this on ' : 'Remembered on '}
+                  {memory.quote ? 'You said this on ' : 'Saved on '}
                   {new Date(memory.created_at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}
                 </p>
+                <div className="mp-ask" role="group" aria-label="What this is">
+                  {KINDS.map(({ kind, one }) => (
+                    <button
+                      key={kind} type="button" data-kind={kind} aria-pressed={memory.kind === kind}
+                      onClick={() => { if (memory.kind !== kind) void change(memory.id, { kind }); }}
+                    >
+                      {one}
+                    </button>
+                  ))}
+                </div>
                 {asking ? (
                   <div className="mp-ask">
                     <span>Forget this for good?</span>
@@ -206,13 +258,20 @@ export function MemoryPage() {
                     <button type="button" onClick={() => setAsking(false)}>Keep it</button>
                   </div>
                 ) : (
-                  <div className="mp-ask"><button type="button" onClick={() => setAsking(true)}>Forget this</button></div>
+                  <div className="mp-ask">
+                    {memory.kind !== 'memory' && (
+                      <button type="button" onClick={() => void change(memory.id, { done: !memory.done })}>
+                        {memory.done ? 'Not done yet' : 'Mark as done'}
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setAsking(true)}>Forget this</button>
+                  </div>
                 )}
               </>
             ) : (
               <ul>
                 {topic.memories.map((m) => (
-                  <li key={m.id}><button type="button" onClick={() => setPicked({ topic: topic.name, id: m.id })}>{m.text}</button></li>
+                  <li key={m.id}><button type="button" onClick={() => setPicked({ id: m.id })}>{m.text}</button></li>
                 ))}
               </ul>
             )}

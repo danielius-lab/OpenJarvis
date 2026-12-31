@@ -158,7 +158,8 @@ _MEMORY_RULES = (
     "You have a long-term memory. What the user tells you about themselves is saved "
     "by itself and shown on their Memory page, so never say that you cannot remember. "
     "When asked what you know about them, use only what you were told, and say so "
-    "when that is nothing yet."
+    "when that is nothing yet. Tasks and plans have their own lists there, so you can "
+    "help them make a list, and what they decide is saved."
 )
 
 
@@ -363,7 +364,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             memory_service = getattr(request.app.state, "memory_service", None)
             facts = memory_service.list_facts() if memory_service is not None else []
 
-            from openjarvis.memory.palace import pick_facts
+            from openjarvis.memory.palace import described, pick_facts
 
             # Extract query from the last user message
             query_text = ""
@@ -392,7 +393,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     messages,
                     memory_backend,
                     config=ctx_cfg,
-                    facts=pick_facts(facts, query_text),
+                    facts=described(pick_facts(facts, query_text)),
                 )
                 # Rebuild after identity/context merging so downstream engine
                 # adapters always receive exactly one system message.

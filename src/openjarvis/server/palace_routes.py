@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -19,6 +20,18 @@ class Memory(BaseModel):
     topic: str = Field("", max_length=24)
     quote: str = Field("", max_length=500)
     created_at: float = Field(0.0, ge=0, allow_inf_nan=False)
+    # Empty in copies from before there were groups.
+    kind: Literal["", "memory", "task", "plan"] = ""
+    year: int = Field(0, ge=0, le=2100)
+    done: bool = False
+
+
+class Change(BaseModel):
+    """What the user can change about a memory; the rest stays as it is."""
+
+    kind: Literal["memory", "task", "plan"] | None = None
+    year: int | None = Field(None, ge=0, le=2100)
+    done: bool | None = None
 
 
 class Copy(BaseModel):
@@ -51,10 +64,21 @@ def show(request: Request, now: bool = False):
                 "topic": fact.topic or "Other",
                 "quote": fact.quote,
                 "created_at": fact.created_at,
+                "kind": fact.group,
+                "year": fact.year,
+                "done": fact.done,
             }
             for fact in facts
         ],
     }
+
+
+@palace_router.patch("/{memory_id}")
+def change(memory_id: str, wanted: Change, request: Request):
+    values = wanted.model_dump(exclude_none=True)
+    if not _palace(request).edit(memory_id, **values):
+        raise HTTPException(status_code=404, detail="He does not remember that")
+    return {"status": "changed"}
 
 
 @palace_router.delete("/{memory_id}")
@@ -66,7 +90,7 @@ def forget(memory_id: str, request: Request):
 
 @palace_router.post("")
 def restore(copy: Copy, request: Request):
-    """Put a saved copy back; what he already knows stays as it is."""
+    """Add memories, or a saved copy; what he already knows stays as it is."""
     facts = [
         Fact(
             text=memory.text.strip(),
@@ -76,6 +100,9 @@ def restore(copy: Copy, request: Request):
             label=memory.label,
             topic=memory.topic,
             quote=memory.quote,
+            kind=memory.kind,
+            year=memory.year,
+            done=memory.done,
         )
         for memory in copy.memories
     ]
