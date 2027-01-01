@@ -480,6 +480,21 @@ def test_local_hearing_takes_over_when_groq_fails(client, monkeypatch):
     assert _transcribe(client, online="true") == "Hello world"
 
 
+def test_second_groq_model_hears_when_the_first_is_used_up(
+    client, mock_speech_backend, monkeypatch
+):
+    import httpx
+
+    def handler(request):
+        if b"whisper-large-v3-turbo" in request.read():
+            return httpx.Response(200, json={"text": "I was building an app"})
+        return httpx.Response(429)
+
+    _groq(monkeypatch, handler)
+    assert _transcribe(client, online="true") == "I was building an app"
+    mock_speech_backend.transcribe.assert_not_called()
+
+
 def test_groq_alone_is_enough_to_hear(app_with_speech, monkeypatch):
     import httpx
 

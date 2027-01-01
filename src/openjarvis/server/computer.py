@@ -88,7 +88,10 @@ _COMMAND = re.compile(
     r"(?:open|launch|start|run|close|quit|exit|switch to|minimi[sz]e|maximi[sz]e|"
     r"type|press|play|pause|resume|skip|next (?:song|track)|mute|unmute|"
     r"turn (?:it |the |my |up|down|off)|set the volume|volume|lock|restart|reboot|"
-    r"shut ?down|cancel|take a screenshot|show (?:me )?(?:the |my )?desktop)\b",
+    r"shut ?down|cancel|take a screenshot|show (?:me )?(?:the |my )?desktop)\b"
+    # "Jarvis, open Spotify" is often heard as "Jarvis opened Spotify".
+    r"|\W*(?:hey\W+)?jarvis\W+(?:open|launch|start|close|play|pause|mute|turn)"
+    r"e?[sd]\b",
     re.I,
 )
 
