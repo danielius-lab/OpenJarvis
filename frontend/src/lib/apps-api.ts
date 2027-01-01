@@ -44,10 +44,10 @@ export async function disconnectApp(id: AppId): Promise<void> {
   await read(await apiFetch(`/v1/apps/${id}`, { method: 'DELETE' }));
 }
 
-/** Read from the app once. Returns what is wrong, or null when it works. */
-export async function tryApp(id: AppId): Promise<string | null> {
+/** Read from the app once: what is wrong, or what was seen when it works. */
+export async function tryApp(id: AppId): Promise<{ problem?: string; seen?: string }> {
   const result = await read(await apiFetch(`/v1/apps/${id}/test`, { method: 'POST' }));
-  return result.works ? null : result.problem;
+  return result.works ? { seen: result.seen } : { problem: result.problem };
 }
 
 export async function googleSignInUrl(): Promise<string> {

@@ -56,6 +56,10 @@ _TOPICS = {
     "github": re.compile(r"\b(github|git hub|pull requests?)\b", re.I),
     "garmin": re.compile(
         r"\b((?:my|on|from|in) garmin|garmin (?:data|say|says|show|shows)"
+        r"|(?:sync\w*|synchron\w*|check|read|refresh|update|connect)\b.*\bgarmin"
+        r"|garmin\b.*\b(?:sync\w*|synchron\w*|connected|work\w*)"
+        r"|my (?:watch|stats|health|recovery)|how tired am i"
+        r"|work ?outs did i|(?:yesterday|today|last week)'?s practice"
         r"|(?:my|did i|have i|i) (?:sleep|slept|been sleeping)(?! schedule)"
         r"|sleep (?:score|last night)"
         r"|how many steps|my steps?|step (?:goal|count)|steps (?:today|yesterday)"
@@ -142,7 +146,8 @@ def topics_for(questions: Sequence[str]) -> List[str]:
     if "weather" in found and _NOT_THE_FORECAST.search(last):
         found.remove("weather")
     if not _PERSONAL.search(last):
-        found = [name for name in found if name == "weather"]
+        about_garmin = re.search(r"\bgarmin\b", last, re.I)
+        found = [n for n in found if n == "weather" or n == "garmin" and about_garmin]
     if found:
         return found
     if (
@@ -703,6 +708,11 @@ def explain(exc: Exception) -> str:
         return (
             "the Garmin key has expired; in Settings, disconnect Garmin and connect "
             "it again with a new key"
+        )
+    if isinstance(exc, garmin.GarminSignInError):
+        return (
+            f"Garmin did not let Jarvis sign in just now (error {exc.status}); the key "
+            "is not the problem"
         )
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
