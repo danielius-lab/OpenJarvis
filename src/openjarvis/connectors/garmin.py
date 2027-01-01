@@ -384,6 +384,20 @@ def read(key: str, now: datetime, question: str = "") -> List[str]:
     return lines
 
 
+def last_night(key: str, now: datetime) -> Optional[float]:
+    """Seconds slept last night, or None while the watch has not synced it."""
+    today = now.date().isoformat()
+    got = _get(
+        key,
+        "/sleep-service/sleep/dailySleepSummariesByDate",
+        {"startDate": today, "endDate": today},
+    )
+    for night in _items(got):
+        if _day(night) == today:
+            return _number(night, "sleepTimeSeconds") or None
+    return None
+
+
 def _more(got: Dict[str, Any]) -> List[str]:
     """Weight and fitness, if they were asked for."""
     lines = []
