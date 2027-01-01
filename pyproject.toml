@@ -108,6 +108,8 @@ server = [
     # Document parsing for the upload endpoint (.pdf, .docx).
     "pdfplumber>=0.10",
     "python-docx>=1.1",
+    # The code that opens Jarvis on a phone.
+    "segno>=1.6",
 ]
 desktop = [
     "setuptools>=84.1.0",

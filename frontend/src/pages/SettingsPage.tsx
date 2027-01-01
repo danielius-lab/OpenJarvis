@@ -3,6 +3,7 @@ import { ConnectedApps, GroqRow } from '../components/Settings/ConnectedApps';
 import { ClapHelper } from '../components/Settings/ClapHelper';
 import { ComputerControl } from '../components/Settings/ComputerControl';
 import { Reminders } from '../components/Settings/Reminders';
+import { PhoneSettings } from '../components/Settings/PhoneSettings';
 import { PowerSettings } from '../components/Settings/PowerSettings';
 import { UpdateStatus } from '../components/Settings/UpdateStatus';
 import { JarvisVoiceControls } from '../components/Settings/JarvisVoiceControls';
@@ -446,6 +447,7 @@ export function SettingsPage() {
         <div className="flex flex-col gap-4">
           {!desktop && <UpdateStatus />}
           {!desktop && <PowerSettings />}
+          {!desktop && <PhoneSettings />}
 
           {/* Appearance */}
           <Section title="Appearance">
