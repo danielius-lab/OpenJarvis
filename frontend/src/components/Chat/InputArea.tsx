@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { Send, Square, Search, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
-import { computerReady, doOnComputer } from '../../lib/computer';
+import { computerReady, doOnComputer, phaseFor } from '../../lib/computer';
 import { streamChat, streamResearch } from '../../lib/sse';
 import { fetchSavings } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
@@ -395,7 +395,7 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
         const eventName = sseEvent.event;
 
         if (eventName === 'computer') {
-          setStreamState({ phase: 'Working on your computer...' });
+          setStreamState({ phase: phaseFor(sseEvent.data) });
           void doOnComputer(sseEvent.data);
         } else if (eventName === 'agent_turn_start') {
           setStreamState({ phase: 'Agent thinking...' });

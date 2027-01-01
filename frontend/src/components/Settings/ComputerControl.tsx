@@ -21,10 +21,17 @@ const STATES: Record<ComputerState, { label: string; description: string }> = {
   },
 };
 
+const OLD = {
+  label: 'Connected, but he can\'t see your screen yet',
+  description: 'Download the clap helper below again and open it. Then he can see and click too.',
+};
+
 /** Whether Jarvis can do things on this computer, and what to do if not. */
 export function ComputerControl() {
   const state = useComputerStore((s) => s.state);
-  const { label, description } = STATES[state];
+  const sees = useComputerStore((s) => s.sees);
+  const old = state === 'ready' && !sees;
+  const { label, description } = old ? OLD : STATES[state];
   return (
     <Section title="Computer control">
       <SettingRow label={label} description={description}>
@@ -41,6 +48,9 @@ export function ComputerControl() {
       </SettingRow>
       <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
         Say things like: "open Spotify", "close Discord", "volume to 30", "next song", "search YouTube for music", "type hello", "take a screenshot", "lock my computer". He does nothing while a game is running.
+      </p>
+      <p className="text-xs mt-2" style={{ color: 'var(--color-text-tertiary)' }}>
+        He can also see and click: "what's on my screen?", "click the play button", "write hello to Tom in Discord". A picture of your open window goes to Groq, his online brain, only when you ask about it. When he clicks, Groq gets the words in that window. He asks before he sends, buys or deletes. Move the mouse to stop him.
       </p>
     </Section>
   );
