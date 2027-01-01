@@ -23,10 +23,20 @@ export function downloadClapHelper(): void {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+const CLAPPED_KEY = 'jarvis-clapped';
+
+/** Remember that a clap reached this page. */
+export function noteClap(): void {
+  localStorage.setItem(CLAPPED_KEY, '1');
+}
+
+export const hasClapped = (): boolean => localStorage.getItem(CLAPPED_KEY) !== null;
+
 /** True once when the clap helper opened this page. */
 export function openedByClap(): boolean {
   const params = new URLSearchParams(window.location.search);
   if (!params.has('clap')) return false;
+  noteClap();
   params.delete('clap');
   const rest = params.toString();
   window.history.replaceState(window.history.state, '', window.location.pathname + (rest && `?${rest}`));

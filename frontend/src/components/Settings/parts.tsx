@@ -27,3 +27,11 @@ export function SettingRow({ label, description, children }: { label: string; de
     </div>
   );
 }
+
+export function Steps({ steps }: { steps: ReactNode[] }) {
+  return (
+    <ol className="list-decimal pl-5 my-3 flex flex-col gap-1.5 text-sm" style={{ color: 'var(--color-text)' }}>
+      {steps.map((step, i) => <li key={i}>{step}</li>)}
+    </ol>
+  );
+}

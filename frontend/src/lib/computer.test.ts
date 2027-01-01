@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computerReady, doOnComputer, findComputer, HELPER_ADDRESS, useComputerStore } from './computer';
+import { computerReady, doOnComputer, findComputer, HELPER_ADDRESS, lookAgain, useComputerStore } from './computer';
 
 const json = (body: unknown) => new Response(JSON.stringify(body));
 
@@ -32,6 +32,26 @@ describe('computer control', () => {
     permission.mockResolvedValue({ state: 'denied' });
     await findComputer();
     expect(useComputerStore.getState().state).toBe('blocked');
+  });
+
+  it('waits for an answer to the question of the browser', async () => {
+    vi.useFakeTimers();
+    let fail = (_: unknown) => {};
+    fetchMock.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    const look = findComputer();
+    await vi.advanceTimersByTimeAsync(2500); // Windows needs this long for "nobody there".
+    expect(useComputerStore.getState().state).toBe('missing');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useComputerStore.getState().state).toBe('waiting');
+    fail(new TypeError());
+    await look;
+    expect(useComputerStore.getState().state).toBe('waiting');
+    lookAgain(); // Does not nag.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    fetchMock.mockResolvedValue(json({ ready: true }));
+    await findComputer();
+    expect(computerReady()).toBe(true);
   });
 
   it('does not look on a phone', async () => {

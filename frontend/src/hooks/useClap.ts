@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { CLAP_KEY, openedByClap } from '../lib/clap-helper';
+import { CLAP_KEY, noteClap, openedByClap } from '../lib/clap-helper';
 import { useTalkStore } from '../lib/talk';
 import { prepareReply, useTtsStore } from '../lib/tts';
 import { CALL_REPLY, WAKE_REPLY } from '../lib/wake-line';
@@ -28,7 +28,9 @@ export function useClap(awake: boolean) {
       useTtsStore.getState().startReply('clap').finish(reply);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === CLAP_KEY && !event.repeat) answer();
+      if (event.key !== CLAP_KEY || event.repeat) return;
+      noteClap();
+      answer();
     };
     window.addEventListener('keydown', onKey);
     const timer = setTimeout(() => {
