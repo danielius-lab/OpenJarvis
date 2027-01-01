@@ -54,7 +54,11 @@ def test_saved_key_is_tried_kept_private_and_used_after_a_restart(make):
     sent = make.requests[-1]
     assert sent.url.path.endswith(f"/text-to-speech/{DEFAULT_ONLINE_VOICE_ID}")
     assert sent.headers["xi-api-key"] == "key-1"
-    assert json.loads(sent.content)["model_id"] == "eleven_flash_v2_5"
+    body = json.loads(sent.content)
+    assert body["model_id"] == "eleven_flash_v2_5"
+    # The same steady tone is asked for in every sentence.
+    assert body["voice_settings"]["stability"] >= 0.9
+    assert isinstance(body["seed"], int)
     assert "key-1" not in json.dumps(voice.status())
 
 
@@ -102,12 +106,23 @@ def test_used_up_credits_pause_it_instead_of_slowing_every_sentence(make):
 
 def test_comes_back_after_the_pause(make, monkeypatch):
     make().save("key-1")
-    answers = [httpx.Response(500), httpx.Response(200, content=b"mp3")]
+    answers = [
+        httpx.Response(500),
+        httpx.Response(500),
+        httpx.Response(200, content=b"mp3"),
+    ]
     voice = make(lambda request: answers.pop(0))
     assert voice.speak("One.") is None
     voice._paused_until = 0
     assert voice.speak("Two.").audio == b"mp3"
     assert voice.status()["problem"] == ""
+
+
+def test_backup_does_not_cut_in_when_elevenlabs_is_busy_for_a_moment(make):
+    make().save("key-1")
+    answers = [httpx.Response(429), httpx.Response(200, content=b"mp3")]
+    voice = make(lambda request: answers.pop(0))
+    assert voice.speak("One.").audio == b"mp3"
 
 
 @pytest.fixture

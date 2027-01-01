@@ -11,7 +11,7 @@ import os
 import re
 import wave
 from collections.abc import Callable
-from typing import Any, List, Optional, TypeVar
+from typing import Any, Dict, List, Optional, TypeVar
 
 import httpx
 
@@ -130,11 +130,17 @@ def _elevenlabs_synthesize(
     output_format: str = "mp3",
     speed: float = 1.0,
     post: Optional[Callable[..., httpx.Response]] = None,
+    voice_settings: Optional[Dict[str, float]] = None,
+    seed: Optional[int] = None,
 ) -> bytes:
     """Call the ElevenLabs TTS API and return raw audio bytes.
 
     ``post`` lets a caller reuse one connection and choose its own timeout.
     """
+    settings = dict(voice_settings or {})
+    if speed != 1.0:
+        # ElevenLabs accepts speed in [0.7, 1.2]
+        settings["speed"] = max(0.7, min(1.2, speed))
     return _request(
         post or httpx.post,
         f"/text-to-speech/{voice_id}",
@@ -144,12 +150,8 @@ def _elevenlabs_synthesize(
         json={
             "text": text,
             "model_id": model,
-            # ElevenLabs accepts speed in [0.7, 1.2]
-            **(
-                {"voice_settings": {"speed": max(0.7, min(1.2, speed))}}
-                if speed != 1.0
-                else {}
-            ),
+            **({"voice_settings": settings} if settings else {}),
+            **({"seed": seed} if seed is not None else {}),
         },
         **({} if post else {"timeout": 120.0}),
     )
@@ -167,9 +169,10 @@ class ElevenLabsTTSBackend(TTSBackend):
         api_key: str = "",
         model: str = "",
         voice_id: str = "",
-        post: Optional[Callable[..., httpx.Response]] = None,
+        **request_options: Any,
     ) -> None:
-        self._post = post
+        """``request_options`` are ``post``, ``voice_settings`` and ``seed``."""
+        self._request_options = request_options
         self._api_key = _normalize_api_key(
             api_key or os.environ.get("ELEVENLABS_API_KEY", "")
         )
@@ -201,7 +204,7 @@ class ElevenLabsTTSBackend(TTSBackend):
             model=self._model,
             output_format=fmt,
             speed=speed,
-            **({"post": self._post} if self._post else {}),
+            **self._request_options,
         )
         if fmt == "wav":
             audio = _pcm_to_wav(audio)
