@@ -2,32 +2,32 @@ import { describe, expect, it } from 'vitest';
 import { createPauseDetector } from './talk';
 
 describe('createPauseDetector', () => {
-  it('waits two and a half seconds after the last word', () => {
+  it('waits one and a half seconds after the last word', () => {
     const check = createPauseDetector(0);
     expect(check(0.5, 1000)).toBeNull();
-    expect(check(0, 2150)).toBeNull();
-    expect(check(0, 2200)).toBe('quiet');
-    expect(check(0, 3450)).toBeNull();
-    expect(check(0, 3500)).toBe('done');
+    expect(check(0, 1650)).toBeNull();
+    expect(check(0, 1700)).toBe('quiet');
+    expect(check(0, 2450)).toBeNull();
+    expect(check(0, 2500)).toBe('done');
   });
   it('lets someone stop to think and then go on', () => {
     const check = createPauseDetector(0);
     check(0.5, 1000);
-    expect(check(0, 2200)).toBe('quiet');
-    expect(check(0, 3000)).toBeNull();
-    expect(check(0.5, 3100)).toBe('resumed');
-    expect(check(0, 4300)).toBe('quiet');
-    expect(check(0, 5550)).toBeNull();
-    expect(check(0, 5600)).toBe('done');
+    expect(check(0, 1700)).toBe('quiet');
+    expect(check(0, 2300)).toBeNull();
+    expect(check(0.5, 2400)).toBe('resumed');
+    expect(check(0, 3100)).toBe('quiet');
+    expect(check(0, 3850)).toBeNull();
+    expect(check(0, 3900)).toBe('done');
   });
   it('gets the words ready again after a soft sound, without waiting longer', () => {
     const check = createPauseDetector(0);
     check(0.5, 1000);
-    expect(check(0, 2200)).toBe('quiet');
-    expect(check(0.08, 2210)).toBe('resumed');
-    expect(check(0.08, 2220)).toBeNull();
-    expect(check(0, 3420)).toBe('quiet');
-    expect(check(0, 3500)).toBe('done');
+    expect(check(0, 1700)).toBe('quiet');
+    expect(check(0.08, 1710)).toBe('resumed');
+    expect(check(0.08, 1720)).toBeNull();
+    expect(check(0, 2420)).toBe('quiet');
+    expect(check(0, 2500)).toBe('done');
   });
   it('gives up when nothing was said', () => {
     const check = createPauseDetector(0);
