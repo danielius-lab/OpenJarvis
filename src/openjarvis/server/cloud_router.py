@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from typing import Any, Sequence
@@ -38,6 +39,7 @@ from openjarvis.server.screen import (
     use_screen,
     why_not,
 )
+from openjarvis.server.sites import Visit, visit_for
 from openjarvis.server.whole_jobs import ASK, PLAY, wants_more, whole_job, write
 from openjarvis.speech._stubs import TranscriptionResult
 
@@ -513,6 +515,28 @@ async def _on_screen(
     yield " ".join(dict.fromkeys(said))
 
 
+async def _visit(
+    visit: Visit, look_ups: LookUps
+) -> AsyncIterator[str | ComputerRequest]:
+    """Open a page the user plainly asked for, without asking a model."""
+    wanted = [helper_request("open_website", visit.address)]
+    if re.search(r"\bedge\b", look_ups.asked, re.I):
+        wanted.insert(0, helper_request("open_app", "Microsoft Edge"))
+    for request in wanted:
+        yield request
+        result = await look_ups.on_computer(request)
+        if not result.ok:
+            yield why_not(result)
+            return
+    yield visit.words
+    if visit.more:
+        yield " "
+        key = _load_keys().get("GROQ_API_KEY", "")
+        job = Job(wish=look_ups.asked, task=look_ups.asked, did=list(look_ups.done))
+        async for part in use_screen(job, look_ups.on_computer, key):
+            yield part
+
+
 async def continue_on_screen(job: Job) -> AsyncIterator[str | ComputerRequest]:
     """Go on with *job* after the user said yes."""
     key = _load_keys().get("GROQ_API_KEY", "")
@@ -598,6 +622,12 @@ async def _stream_groq(
                 models.remove((name, options))
             logger.warning("%s did not answer (%s)", name, type(problem).__name__)
         raise problem
+
+    visit = visit_for(look_ups.asked) if look_ups and look_ups.may_control else None
+    if visit:
+        async for part in _visit(visit, look_ups):
+            yield part
+        return
 
     for _ in range(_MAX_LOOK_UPS if look_ups else 0):
         calls: dict[int, dict[str, str]] = {}

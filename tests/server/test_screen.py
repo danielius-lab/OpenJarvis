@@ -191,8 +191,70 @@ def test_stops_when_the_user_takes_the_mouse(talk):
 
 def test_does_not_go_on_forever(talk):
     words = talk("Click play", [_use(), *[_step(do="click", n=1)] * 20])
-    assert words.endswith(screen.SAY_LOST)
-    assert len(_done(talk, "click")) == 3
+    assert 'I am stuck in "Music"' in words and "Tell me the next step" in words
+    assert len(_done(talk, "click")) == 2
+    told = talk.sent[-1]["messages"][-1]["content"]
+    assert "nothing changed" in told and "do another step" in told
+    assert talk.sent[-1]["reasoning_effort"] == "medium"
+
+
+def test_opens_a_site_without_a_model_and_in_a_new_tab(talk):
+    assert talk("Jarvis, open YouTube.", []) == "Opening YouTube."
+    assert talk.did == [("open_website", "https://www.youtube.com")]
+    assert talk.sent == []
+
+
+def test_says_why_when_a_site_did_not_open(talk):
+    gone = {
+        "ok": False,
+        "text": "The clap helper on this computer is too old for that.",
+    }
+    words = talk("Open YouTube", [], open_website=gone)
+    assert words == screen.SAY_OLD_HELPER
+
+
+def test_edge_only_when_it_is_said(talk):
+    talk("Open YouTube in Edge", [])
+    assert [a for a, _ in talk.did] == ["open_app", "open_website"]
+
+
+def test_opens_and_then_goes_on(talk):
+    steps = [_step(do="click", n=1), _step(do="done", say="It plays.")]
+    words = talk("Open YouTube and play the first video", steps)
+    assert words == "Opening YouTube. It plays."
+    assert talk.did[1] == ("read_controls", "start")
+
+
+def test_a_new_site_never_goes_over_the_open_page(talk):
+    """Daniel's case: he wrote the address over the page that was open."""
+    steps = [
+        _step(do="type", n=5, text="youtube.com", enter=True),
+        _step(do="done", say="Here it is."),
+    ]
+    words = talk("Click over to YouTube", [_use(), *steps], program="chrome")
+    assert words == "On it. Here it is."
+    assert _done(talk, "type_in") == []
+    assert ("open_website", "https://www.youtube.com") in talk.did
+
+
+def test_opens_only_known_or_named_sites(talk):
+    steps = [
+        _step(do="open", site="evil.example"),
+        _step(do="open", site="youtube", search="lofi beats"),
+        _step(do="done", say="Found."),
+    ]
+    talk("Click play", [_use(), *steps])
+    opened = [value for action, value in talk.did if action == "open_website"]
+    assert opened == ["https://www.youtube.com/results?search_query=lofi+beats"]
+
+
+def test_looks_for_another_way_before_he_gives_up(talk):
+    steps = [
+        _step(do="give_up", say="No."),
+        _step(do="click", n=1),
+        _step(do="done", say="It plays."),
+    ]
+    assert talk("Click play", [_use(), *steps]) == "On it. It plays."
 
 
 def test_a_wrong_number_clicks_nothing(talk):
