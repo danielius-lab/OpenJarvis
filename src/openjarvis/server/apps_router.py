@@ -162,7 +162,6 @@ async def try_app(app_id: str):
         "calendar": live.read_calendar_link,
         "gmail": live.read_imap_mail,
         "github": live.read_github,
-        "garmin": live.read_garmin,
         "weather": live.read_weather,
     }
 
@@ -181,6 +180,12 @@ async def try_app(app_id: str):
             raise ValueError(" ".join(problems))
 
     try:
+        if app_id == "garmin":
+            key = live.garmin_key()
+            return {
+                "works": True,
+                "seen": await asyncio.to_thread(garmin.newest, key, now),
+            }
         if app_id == "google":
             await asyncio.to_thread(google)
         elif app_id in readers:

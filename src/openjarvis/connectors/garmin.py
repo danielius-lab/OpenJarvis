@@ -1,13 +1,15 @@
 """The user's own Garmin data, through Garmin's official Personal API.
 
 The user makes a key in Garmin Connect. It is exchanged for a token that works
-for a day. Everything here only reads, and nothing that was read is stored.
+for a day. Everything here only reads, and no measurements are stored.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -18,6 +20,10 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import httpx
 
+from openjarvis.connectors import oauth
+
+logger = logging.getLogger(__name__)
+
 _BASE = "https://personal.connectapi.garmin.com"
 _TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
 # Together shorter than what a question may wait for an app (live._TIMEOUT).
@@ -25,8 +31,7 @@ _TIMEOUT = 3.8
 _MAX_ACTIVITIES = 5
 _MANY_ACTIVITIES = 12  # When the question is about them.
 
-# The last token, with its key and when it ends. Kept in memory only.
-_token: Tuple[str, str, float] = ("", "", 0.0)
+_RENEW_SECONDS = 6 * 3600
 _lock = threading.Lock()
 
 _LONG = re.compile(
@@ -47,12 +52,24 @@ _ACTIVITIES = re.compile(
     r"|runs?|ran|running|walks?|rides?|swims?|games?|match(?:es)?)\b",
     re.I,
 )
+_SYNC = re.compile(r"\b(sync\w*|synchron\w*|refresh|update\w*)\b", re.I)
 _WEIGHT = re.compile(r"\b(weigh\w*|kilos?)\b", re.I)
 _FITNESS = re.compile(r"\b(vo2|fitness|how fit|in shape)\b", re.I)
 
 
 class GarminKeyError(Exception):
     """Garmin no longer accepts the key."""
+
+
+class GarminSignInError(RuntimeError):
+    """Garmin gave no token, although nothing is wrong with the key."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(
+            f"Garmin did not let Jarvis sign in just now (error {status}). Your key "
+            "is not the problem. Try again later."
+        )
+        self.status = status
 
 
 def _ends_at(token: str) -> float:
@@ -65,30 +82,74 @@ def _ends_at(token: str) -> float:
         return time.time() + 3600
 
 
-def get_token(key: str, fresh: bool = False) -> str:
-    """Exchange the user's key for a token, or reuse the last one."""
-    global _token
-    with _lock:
-        if not fresh and _token[0] == key and _token[2] - time.time() > 300:
-            return _token[1]
+def _token_file() -> str:
+    return str(oauth._CONNECTORS_DIR / "garmin_token.json")
+
+
+def _owner(key: str) -> str:
+    """Tells whose token it is without writing the key down again."""
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _kept(key: str) -> Tuple[str, float]:
+    """The token kept for *key* and when it ends, or ("", 0)."""
+    saved = oauth.load_tokens(_token_file()) or {}
+    if saved.get("owner") != _owner(key):
+        return "", 0.0
+    try:
+        return str(saved["token"]), float(saved["ends_at"])
+    except (KeyError, TypeError, ValueError):
+        return "", 0.0
+
+
+def _exchange(key: str) -> str:
+    """Ask Garmin for a new token."""
+    for last_try in (False, True):
         resp = httpx.post(
             f"{_BASE}{_TOKEN_PATH}",
             headers={"Authorization": f"ApiKey {key}", "Accept": "*/*"},
             timeout=_TIMEOUT,
         )
-        if resp.status_code in (400, 401, 403):
-            raise GarminKeyError
-        resp.raise_for_status()
-        token = resp.text.strip().strip('"')  # Plain text, not JSON.
-        _token = (key, token, _ends_at(token))
-        return token
+        if resp.status_code < 500 or last_try:
+            break
+        time.sleep(0.5)
+    if resp.status_code in (400, 401, 403):
+        raise GarminKeyError
+    if resp.status_code == 429 or resp.status_code >= 500:
+        raise GarminSignInError(resp.status_code)
+    resp.raise_for_status()
+    return resp.text.strip().strip('"')  # Plain text, not JSON.
+
+
+def get_token(key: str, fresh: bool = False) -> str:
+    """Exchange the user's key for a token, or reuse the last one.
+
+    It is kept on disk, because Jarvis restarts often and Garmin does not always
+    hand out a new one to computers in the cloud. For the same reason a new one
+    is asked for hours before the old one ends.
+    """
+    with _lock:
+        token, ends_at = ("", 0.0) if fresh else _kept(key)
+        left = ends_at - time.time()
+        if left > _RENEW_SECONDS:
+            return token
+        try:
+            new = _exchange(key)
+        except (GarminSignInError, httpx.TransportError):
+            if left > 60:
+                return token
+            raise
+        oauth.save_tokens(
+            _token_file(),
+            {"owner": _owner(key), "token": new, "ends_at": _ends_at(new)},
+        )
+        return new
 
 
 def forget_token() -> None:
-    """Drop the token that is kept in memory."""
-    global _token
+    """Drop the kept token."""
     with _lock:
-        _token = ("", "", 0.0)
+        oauth.delete_tokens(_token_file())
 
 
 def check_key(key: str) -> str:
@@ -347,6 +408,11 @@ def read(key: str, now: datetime, question: str = "") -> List[str]:
                 got[name] = future.result()
             except (httpx.HTTPError, ValueError) as exc:
                 failed[name] = exc
+                # Without the address: it holds dates, and errors can hold more.
+                status = getattr(getattr(exc, "response", None), "status_code", "")
+                logger.warning(
+                    "Garmin %s failed: %s %s", name, type(exc).__name__, status
+                )
     if not got:
         raise next(iter(failed.values()))
 
@@ -379,9 +445,32 @@ def read(key: str, now: datetime, question: str = "") -> List[str]:
         return ["No data in the last days. The watch may not have synced yet."]
     if not any(_day(d) == last and _steps(d) is not None for d in days):
         lines.insert(0, "Nothing from today yet; the watch may not have synced.")
+    if _SYNC.search(question):
+        lines.insert(
+            0,
+            "You read Garmin just now, so this is the newest there is. Only the "
+            "Garmin Connect app on the phone can sync the watch itself.",
+        )
     names = {"days": "daily numbers", "nights": "sleep", "hrv": "HRV", "age": "fitness"}
     lines += [f"The {names.get(n, n)} could not be read just now." for n in failed]
     return lines
+
+
+def newest(key: str, now: datetime) -> str:
+    """What a test shows: the newest day and night that really came through."""
+    lines = read(key, now)
+    shown = [
+        next((line for line in lines if re.match(start, line)), "")
+        for start in (r"\w+day \d", r"Night before", r"Activity on")
+    ]
+    shown += [line for line in lines if line.endswith("could not be read just now.")]
+    found = " ".join(f"{line.rstrip('.')}." for line in shown if line)
+    if not any(shown[:3]):
+        raise ValueError(
+            f"Garmin let Jarvis in, but sent no data. {found}"
+            "Open Garmin Connect on your phone, sync the watch, then test again."
+        )
+    return found
 
 
 def last_night(key: str, now: datetime) -> Optional[float]:
