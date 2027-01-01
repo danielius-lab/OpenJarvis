@@ -34,6 +34,11 @@ describe('createPauseDetector', () => {
     expect(check(0.02, 29900)).toBeNull();
     expect(check(0.02, 30000)).toBe('silent');
   });
+  it('gives up sooner when asked to', () => {
+    const check = createPauseDetector(0, 8000);
+    expect(check(0.02, 7900)).toBeNull();
+    expect(check(0.02, 8000)).toBe('silent');
+  });
   it('stops at the time limit even if the noise never ends', () => {
     const check = createPauseDetector(0);
     expect(check(0.5, 119900)).toBeNull();

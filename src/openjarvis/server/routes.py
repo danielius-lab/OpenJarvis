@@ -113,7 +113,8 @@ _SPOKEN_STYLE = (
     "through speech recognition, which swaps words for others that sound alike, "
     "such as a nap for an app. When a word does not fit, take the one that sounds "
     "like it and fits what you talk about, and answer that without mentioning it. "
-    "Only when you cannot tell what they meant, ask in one short question."
+    "Never ask them to clarify or repeat what they said: go with the likeliest "
+    "meaning."
 )
 
 

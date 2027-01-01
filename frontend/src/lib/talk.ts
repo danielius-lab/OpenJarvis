@@ -1,6 +1,27 @@
 import { create } from 'zustand';
 import type { SpeechState } from '../hooks/useSpeech';
 
+const MUTED_KEY = 'jarvis-muted';
+
+/** For this tab only, so that it outlasts a reload but not a fresh start. */
+function wasMuted(): boolean {
+  try {
+    return sessionStorage.getItem(MUTED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function rememberMuted(on: boolean): void {
+  useTalkStore.setState({ muted: on });
+  try {
+    if (on) sessionStorage.setItem(MUTED_KEY, '1');
+    else sessionStorage.removeItem(MUTED_KEY);
+  } catch {
+    // Without storage it lasts until the page reloads.
+  }
+}
+
 /** Lets the core in the middle of the page drive the chat box's microphone. */
 interface TalkStore {
   state: SpeechState;
@@ -10,6 +31,11 @@ interface TalkStore {
   called: boolean;
   /** Start or end the conversation; null while the microphone cannot be used. */
   toggle: (() => void) | null;
+  /** Expect words without his name for a moment, after a clap. */
+  call: (() => void) | null;
+  /** Until he is unmuted: no microphone, no voice, and claps do not count. */
+  muted: boolean;
+  setMuted: ((on: boolean) => void) | null;
   /** Cut Jarvis off, whether he is thinking or speaking. */
   interrupt: (() => void) | null;
 }
@@ -19,6 +45,9 @@ export const useTalkStore = create<TalkStore>(() => ({
   live: false,
   called: false,
   toggle: null,
+  call: null,
+  muted: wasMuted(),
+  setMuted: null,
   interrupt: null,
 }));
 
@@ -47,7 +76,7 @@ const MAX_MS = 120000;
  * Before that, `quiet` marks the start of a pause, so work on the words can
  * begin, and `resumed` means there was more to hear after all.
  */
-export function createPauseDetector(start: number) {
+export function createPauseDetector(start: number, noSpeechMs = NO_SPEECH_MS) {
   let heardAt: number | null = null;
   let soundAt = start;
   let quiet = false;
@@ -62,7 +91,7 @@ export function createPauseDetector(start: number) {
         return 'resumed';
       }
     }
-    if (heardAt === null) return now - start >= NO_SPEECH_MS ? 'silent' : null;
+    if (heardAt === null) return now - start >= noSpeechMs ? 'silent' : null;
     if (now - heardAt >= PAUSE_MS || now - start >= MAX_MS) return 'done';
     if (!quiet && now - soundAt >= QUIET_MS) {
       quiet = true;

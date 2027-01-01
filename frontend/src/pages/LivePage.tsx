@@ -26,6 +26,7 @@ export function LivePage() {
   // The browser's own voice only stands in when his does not come at all.
   const [patient, setPatient] = useState(true);
   const voiceReady = useTtsStore((s) => s.available === true && !(patient && s.usesBrowserVoice));
+  const muted = useTalkStore((s) => s.muted);
   const micReady = useTalkStore((s) => s.toggle !== null);
 
   // Start a new conversation. A chat still being answered goes on by itself.
@@ -135,7 +136,8 @@ export function LivePage() {
       </div>
       {awake && <TalkBar thinking={thinking} />}
       <p className="cc-note">
-        {!awake ? '\u00a0' : selectedModel.startsWith('groq/')
+        {!awake ? '\u00a0' : muted ? 'Muted: he hears nothing and says nothing, also when you clap'
+          : selectedModel.startsWith('groq/')
           ? 'Online: your voice is sent to Groq'
           : 'Private: your voice stays on this server'}
       </p>
