@@ -1,6 +1,6 @@
 import { apiFetch } from './api';
 
-export type AppId = 'google' | 'calendar' | 'gmail' | 'github' | 'weather';
+export type AppId = 'google' | 'calendar' | 'gmail' | 'github' | 'garmin' | 'weather';
 
 export interface AppStatus {
   id: AppId;
