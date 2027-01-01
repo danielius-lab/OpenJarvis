@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Brain, Ear, Mic, Server, type LucideIcon } from 'lucide-react';
+import { AudioLines, Brain, Ear, Mic, MicOff, Server, type LucideIcon } from 'lucide-react';
 import { fetchSpeechHealth, fetchSystemStats, type SystemStats } from '../lib/api';
 import { useAppStore } from '../lib/store';
-import { getMicLevel } from '../lib/talk';
+import { getMicLevel, useTalkStore } from '../lib/talk';
 import { useTtsStore } from '../lib/tts';
 import { getVoiceLevel } from '../lib/voice-level';
 import { useJarvis } from './Chat/JarvisCore';
@@ -173,6 +173,26 @@ function Wave() {
   );
 }
 
+/** One press and he neither hears nor speaks; another and he listens again. */
+function MuteButton() {
+  const muted = useTalkStore((s) => s.muted);
+  const setMuted = useTalkStore((s) => s.setMuted);
+  const toggle = useTalkStore((s) => s.toggle);
+  const Icon = muted ? MicOff : Mic;
+  return (
+    <button
+      type="button"
+      className="cc-mute"
+      data-muted={muted}
+      disabled={!setMuted}
+      onClick={() => (muted && toggle ? toggle() : setMuted?.(!muted))}
+    >
+      <Icon size={18} aria-hidden="true" />
+      {muted ? 'Unmute' : 'Mute'}
+    </button>
+  );
+}
+
 export function TalkBar({ thinking }: { thinking: boolean }) {
   const { mode, label, canTap, tap } = useJarvis(thinking);
   const ref = useRef<HTMLButtonElement>(null);
@@ -196,13 +216,16 @@ export function TalkBar({ thinking }: { thinking: boolean }) {
   }, [mode]);
 
   return (
-    <button ref={ref} type="button" className="cc-talk" data-mode={mode} disabled={!canTap} onClick={tap}>
-      <Wave />
-      <span className="cc-talk-text">
-        <span className="cc-talk-title"><Mic size={15} aria-hidden="true" /> Talk to Jarvis</span>
-        <span role="status">{label}</span>
-      </span>
-      <Wave />
-    </button>
+    <div className="cc-controls">
+      <button ref={ref} type="button" className="cc-talk" data-mode={mode} disabled={!canTap} onClick={tap}>
+        <Wave />
+        <span className="cc-talk-text">
+          <span className="cc-talk-title"><Mic size={15} aria-hidden="true" /> Talk to Jarvis</span>
+          <span role="status">{label}</span>
+        </span>
+        <Wave />
+      </button>
+      <MuteButton />
+    </div>
   );
 }

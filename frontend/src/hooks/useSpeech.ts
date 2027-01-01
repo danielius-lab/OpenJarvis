@@ -28,13 +28,14 @@ function watchMicrophone(
   stream: MediaStream,
   onEnd: (verdict: 'done' | 'silent') => void,
   onPause: (verdict: 'quiet' | 'resumed') => void,
+  noSpeechMs?: number,
 ) {
   const context = new AudioContext();
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
   context.createMediaStreamSource(stream).connect(analyser);
   const samples = new Float32Array(analyser.fftSize);
-  const check = createPauseDetector(performance.now());
+  const check = createPauseDetector(performance.now(), noSpeechMs);
   // A timer, not animation frames: those stop when the tab is in the background.
   const timer = setInterval(() => {
     analyser.getFloatTimeDomainData(samples);
@@ -94,6 +95,7 @@ export function useSpeech() {
 
   const startRecording = useCallback(async (
     onEnd: (verdict: 'done' | 'silent') => void,
+    noSpeechMs?: number,
   ): Promise<boolean> => {
     setError(null);
 
@@ -137,7 +139,7 @@ export function useSpeech() {
             .finally(() => { earlyBusyRef.current = false; });
         }, { once: true });
         recorder.requestData();
-      });
+      }, noSpeechMs);
       return true;
     } catch {
       releaseMicrophone();

@@ -143,8 +143,7 @@
 .cc-orbit-arc { stroke: var(--color-accent); stroke-width: 2; opacity: 0.75; animation: jarvis-spin 45s linear infinite reverse; }
 .cc-satellite { fill: #d6f9ff; filter: drop-shadow(0 0 5px var(--color-accent)); }
 
-.cc-talk {
-  --level: 0;
+.cc-controls {
   /* Always in reach, also when the page is taller than the window. */
   position: sticky;
   bottom: 0;
@@ -152,9 +151,34 @@
   align-self: center;
   flex: none;
   display: flex;
+  gap: 10px;
+  width: min(100%, 680px);
+}
+.cc-mute {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 112px;
+  border: 1.5px solid var(--color-accent);
+  border-radius: 9999px;
+  background: #04101e;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+.cc-mute[data-muted='true'] { border-color: var(--color-error); color: var(--color-error); }
+.cc-mute:focus-visible { outline: 2px solid var(--color-text); outline-offset: 3px; }
+.cc-talk {
+  --level: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
   align-items: center;
   gap: 18px;
-  width: min(100%, 560px);
   justify-content: center;
   padding: 9px 22px;
   border: 1.5px solid var(--color-accent);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isForJarvis, isJustCalled, isWakeLine } from './wake-line';
+import { isForJarvis, isHush, isJustCalled, isWakeLine } from './wake-line';
 
 describe('isWakeLine', () => {
   it.each(["Wake up, daddy's home!", 'wake up daddys home', 'Hey Jarvis, wake up, that is home.'])(
@@ -24,4 +24,13 @@ describe('isJustCalled', () => {
     expect(isJustCalled('Hey, Jarvis!')).toBe(true);
     expect(isJustCalled('Jarvis, what time is it?')).toBe(false);
   });
+});
+
+describe('isHush', () => {
+  it.each(['Jarvis, mute.', 'Hey Jarvis, stop listening please.', 'Jarvis, be quiet!'])(
+    'obeys %s', (line) => expect(isHush(line)).toBe(true),
+  );
+  it.each(['Mute.', 'Jarvis, how do I mute Discord?', 'Jarvis, mute the music.'])(
+    'answers or ignores %s', (line) => expect(isHush(line)).toBe(false),
+  );
 });

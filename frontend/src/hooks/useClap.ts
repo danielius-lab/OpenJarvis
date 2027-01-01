@@ -28,13 +28,13 @@ export function useClap(awake: boolean) {
       void early.then((text) => prepareReply(text));
     }
     const answer = () => {
-      const { live, state, toggle, interrupt } = useTalkStore.getState();
-      if (!toggle || (live && state !== 'recording')) return;
+      const { live, state, muted, toggle, call } = useTalkStore.getState();
+      if (muted || !toggle || (live && state !== 'recording')) return;
       const reply = welcome.current ? WAKE_REPLY : CALL_REPLY;
       welcome.current = false;
       // While he waits for his name, a clap calls him just as well.
-      if (live) interrupt?.();
-      else toggle();
+      if (!live) toggle();
+      else call?.();
       const voice = useTtsStore.getState().startReply('clap');
       const greeting = early ?? fetchGreeting();
       early = null;
