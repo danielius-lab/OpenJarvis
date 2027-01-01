@@ -30,8 +30,9 @@ LOOK_RULES = (
 USE_RULES = (
     "You can click and type in the user's apps with use_screen. Use it when "
     "control_computer alone cannot do it, such as choosing something inside an app "
-    "or a website. First open what is needed with control_computer, in the same "
-    "answer."
+    "or a website. First open what is needed with control_computer, and call "
+    "use_screen in the same answer. Opening alone is not enough when they want "
+    "something done there."
 )
 
 LOOK_TOOL: Dict[str, Any] = {
@@ -80,7 +81,8 @@ _MAYBE_SCREEN = re.compile(
 )
 _HANDS_ON = re.compile(
     r"\b(?:click|tap|press|select|choose|pick|scroll|type|write|fill|enter|play|"
-    r"search|find|go to|open|close|send|reply|post|like|turn|switch|set|change|"
+    r"search|find|go to|ask|google|listen|watch|look for|"
+    r"open|close|send|reply|post|like|turn|switch|set|change|"
     r"add|remove|delete|save|create|make|join|leave|start|stop|log|sign|do it|"
     r"do this|do that|buy|order|book|download|install|mute|unmute|put)\b",
     re.I,
@@ -138,12 +140,22 @@ _MONEY = re.compile(
 _LONGEST_LABEL = 60
 
 
+def is_search(name: str) -> bool:
+    """Whether a field called *name* is for searching."""
+    return bool(_SEARCH.search(name))
+
+
+def is_address(name: str) -> bool:
+    """Whether a field called *name* is a browser's address bar."""
+    return bool(_ADDRESS.search(name))
+
+
 def needs_yes(action: str, control: Dict[str, Any], enter: bool = False) -> bool:
     """Whether the user has to agree before this is done."""
     name = str(control.get("name") or "")
     if action == "type":
         # In a chat, enter sends; an address can carry text to a stranger.
-        return enter and (not _SEARCH.search(name) or bool(_ADDRESS.search(name)))
+        return enter and (not is_search(name) or is_address(name))
     button = control.get("kind") in ("button", "menu item")
     return (button or len(name) <= _LONGEST_LABEL) and bool(_RISKY.search(name))
 
@@ -237,6 +249,8 @@ def why_not(result: ComputerResult) -> str:
     """What to tell the user when the helper could not do it."""
     if _OLD_HELPER in result.text:
         return SAY_OLD_HELPER
+    if result.stop:
+        return result.text.replace("The user moved", "You moved")
     return f"I could not do that. {result.text}"
 
 
@@ -250,8 +264,8 @@ def _described(window: str, screen: Dict[str, Any]) -> str:
         if c.get("focused"):
             line += " (selected)"
         size += len(line)
-        if size > _MAX_SCREEN:
-            break
+        if size > _MAX_SCREEN and c["kind"] not in _KINDS_TO_TYPE:
+            continue  # Where to write is often at the very end.
         lines.append(line)
     return "\n".join(lines)
 
@@ -396,7 +410,7 @@ async def use_screen(
         yield asked
         result = await do(asked)
         if result.stop:
-            yield result.text
+            yield why_not(result)
             return
         job.did.append(f"{told}: {result.text}")
     yield SAY_LOST

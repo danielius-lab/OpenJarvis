@@ -50,7 +50,7 @@ export function ComputerControl() {
         Say things like: "open Spotify", "close Discord", "volume to 30", "next song", "search YouTube for music", "type hello", "take a screenshot", "lock my computer". He does nothing while a game is running.
       </p>
       <p className="text-xs mt-2" style={{ color: 'var(--color-text-tertiary)' }}>
-        He can also see and click: "what's on my screen?", "click the play button", "write hello to Tom in Discord". A picture of your open window goes to Groq, his online brain, only when you ask about it. When he clicks, Groq gets the words in that window. He asks before he sends, buys or deletes. Move the mouse to stop him.
+        He can also see and click: "what's on my screen?", "click the play button", "write hello to Tom in Discord". Or a whole job at once: "play a Kanye West song", "ask ChatGPT why the sky is blue". A picture of your open window goes to Groq, his online brain, only when you ask about it. When he clicks, Groq gets the words in that window. He asks before he sends, buys or deletes. Move the mouse to stop him.
       </p>
     </Section>
   );

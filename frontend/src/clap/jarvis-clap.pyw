@@ -1452,9 +1452,11 @@ class Computer:
         last = ""
         for place, control in found:
             is_text = control.kind == "text"
-            if not room[is_text] or (is_text and control.name == last):
+            # The box to write in often comes after a hundred links.
+            full = not room[is_text] and control.kind not in ("field", "document")
+            if full or (is_text and control.name == last):
                 continue
-            room[is_text] -= 1
+            room[is_text] = max(0, room[is_text] - 1)
             last = control.name
             numbered[len(numbered) + 1] = place, control
             shown.append(control.shown(len(numbered)))
