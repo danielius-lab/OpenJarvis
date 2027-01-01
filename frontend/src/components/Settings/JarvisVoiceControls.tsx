@@ -4,16 +4,9 @@ import { browserVoiceSupported, loadVoices, pickVoice } from '../../lib/browser-
 import { useAppStore } from '../../lib/store';
 import { useTtsStore } from '../../lib/tts';
 
-const BLENDS: Record<string, string> = {
-  jarvis: 'Jarvis (the first voice)',
-  jarvis_calm: 'Jarvis, calm (British)',
-  jarvis_deep: 'Jarvis, deep (British)',
-  jarvis_elegant: 'Jarvis, elegant (British)',
-};
-
 /** Kokoro ids read like bm_george: accent, gender, name. */
 function serverVoiceLabel(id: string): string {
-  if (BLENDS[id]) return BLENDS[id];
+  if (id === 'jarvis') return 'Jarvis (custom British blend)';
   const match = /^([ab])[fm]_(\w)(\w*)$/.exec(id);
   if (!match) return id;
   return `${match[2].toUpperCase()}${match[3]} (${match[1] === 'b' ? 'British' : 'American'})`;
