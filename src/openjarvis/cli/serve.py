@@ -735,8 +735,10 @@ def serve(
     check_bind_safety(bind_host, api_key=api_key)
 
     from openjarvis.server.power import start_watching
+    from openjarvis.server.reminders import start_handing_over
 
     start_watching()
+    start_handing_over()
 
     # Log credential status at startup
     from openjarvis.core.credentials import TOOL_CREDENTIALS, get_credential_status

@@ -26,7 +26,13 @@ QUIET_SECONDS = 10 * 60
 _CHECK_SECONDS = 30
 # Asking him something or changing his settings. Not here: the open page asking
 # how he is, and speech, which a microphone in a noisy room sends all day.
-_USE_PATHS = ("/v1/chat", "/v1/apps", "/v1/connectors", "/api/research")
+_USE_PATHS = (
+    "/v1/chat",
+    "/v1/apps",
+    "/v1/connectors",
+    "/v1/reminders",
+    "/api/research",
+)
 
 
 class Power:

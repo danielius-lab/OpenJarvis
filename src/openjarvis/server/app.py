@@ -29,6 +29,7 @@ from openjarvis.server.dashboard import dashboard_router
 from openjarvis.server.digest_routes import create_digest_router
 from openjarvis.server.palace_routes import palace_router
 from openjarvis.server.power import UseMiddleware, power_router
+from openjarvis.server.reminders import reminders_router
 from openjarvis.server.research_router import router as research_router
 from openjarvis.server.routes import router
 from openjarvis.server.update_status import update_router
@@ -483,6 +484,7 @@ def create_app(
     app.include_router(update_router)
     app.include_router(power_router)
     app.include_router(computer_router)
+    app.include_router(reminders_router)
     app.include_router(palace_router)
     app.include_router(create_digest_router())
     app.include_router(upload_router)

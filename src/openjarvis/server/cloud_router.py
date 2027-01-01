@@ -21,6 +21,7 @@ from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message
 from openjarvis.server.computer import COMPUTER_RULES, ComputerRequest
 from openjarvis.server.look_up import LOOK_UP_RULES, LookUps
+from openjarvis.server.reminders import REMINDER_RULES
 from openjarvis.speech._stubs import TranscriptionResult
 
 logger = logging.getLogger(__name__)
@@ -299,7 +300,10 @@ def _recent(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _without_tools(
-    history: list[dict[str, Any]], found: Sequence[str], done: Sequence[str] = ()
+    history: list[dict[str, Any]],
+    found: Sequence[str],
+    done: Sequence[str] = (),
+    reminded: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """The conversation with what was found as plain text.
 
@@ -309,11 +313,13 @@ def _without_tools(
     plain = [dict(m) for m in history]
     for message in plain:
         if message["role"] == "system":
-            for rules in (LOOK_UP_RULES, COMPUTER_RULES):
+            for rules in (LOOK_UP_RULES, COMPUTER_RULES, REMINDER_RULES):
                 message["content"] = message["content"].replace(rules, "").strip()
     if done:
         plain[-1]["content"] += "\n\n(Just tried on my computer: " + "; ".join(done)
         plain[-1]["content"] += ")"
+    if reminded:
+        plain[-1]["content"] += "\n\n(What just happened: " + " ".join(reminded) + ")"
     if found:
         facts = "\n\n".join(found)
         plain[-1]["content"] = (
@@ -417,6 +423,18 @@ async def _stream_groq(
                 ],
             }
         )
+        if all(look_ups.is_reminder(call["name"]) for call in wanted):
+            # One after the other, so that "cancel, then set" stays in order.
+            told = [await look_ups.remind(c["name"], c["arguments"]) for c in wanted]
+            if all(worked for worked, _ in told):
+                # These words are exactly what happened, so do not ask again.
+                yield (" " if wrote else "") + " ".join(text for _, text in told)
+                return
+            for call, (_, text) in zip(wanted, told):
+                history.append(
+                    {"role": "tool", "tool_call_id": call["id"], "content": text}
+                )
+            continue
         requests = [
             look_ups.computer_request(call["name"], call["arguments"])
             for call in wanted
@@ -449,7 +467,9 @@ async def _stream_groq(
             )
     found = look_ups.found if look_ups else []
     done = look_ups.done if look_ups else []
-    async for token in ask(_without_tools(question, found, done), None):
+    reminded = look_ups.reminded if look_ups else []
+    plain = _without_tools(question, found, done, reminded)
+    async for token in ask(plain, None):
         yield token
 
 
