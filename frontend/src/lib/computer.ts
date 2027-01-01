@@ -10,7 +10,11 @@ export const HELPER_ADDRESS = 'http://127.0.0.1:47615/';
  */
 export type ComputerState = 'missing' | 'waiting' | 'blocked' | 'off' | 'ready';
 
-export const useComputerStore = create<{ state: ComputerState }>(() => ({ state: 'missing' }));
+export const useComputerStore = create<{
+  state: ComputerState;
+  /** Whether that helper is new enough to see the screen and click. */
+  sees: boolean;
+}>(() => ({ state: 'missing', sees: false }));
 
 export const computerReady = () => useComputerStore.getState().state === 'ready';
 
@@ -53,8 +57,9 @@ async function look(): Promise<void> {
   }, SILENT_MS);
   try {
     const answer = await fetch(HELPER_ADDRESS);
-    const { ready } = (await answer.json()) as { ready: boolean };
+    const { ready, sees = false } = (await answer.json()) as { ready: boolean; sees?: boolean };
     asked = false;
+    useComputerStore.setState({ sees });
     set(ready ? 'ready' : 'off');
   } catch {
     set((await isBlocked()) ? 'blocked' : 'missing');
@@ -72,13 +77,35 @@ export function watchComputer(): () => void {
   return () => clearInterval(timer);
 }
 
+const PHASES: Record<string, string> = {
+  look: 'Looking at your screen...',
+  read_controls: 'Reading the window...',
+  click: 'Clicking...',
+  type_in: 'Typing...',
+  scroll: 'Scrolling...',
+};
+
+/** What to show while one request of Jarvis is done. */
+export function phaseFor(data: string): string {
+  const { action } = JSON.parse(data) as { action: string };
+  return PHASES[action] ?? 'Working on your computer...';
+}
+
+interface HelperResult {
+  ok: boolean;
+  text: string;
+  picture?: string;
+  screen?: unknown;
+  stop?: boolean;
+}
+
 let last: Promise<void> = Promise.resolve();
 
 /** Pass one request of Jarvis on to the helper, after the ones before it. */
 export function doOnComputer(data: string): Promise<void> {
   last = last.then(async () => {
     const { id, action, value } = JSON.parse(data) as { id: string; action: string; value: string };
-    let result = { ok: false, text: 'The clap helper on this computer did not answer.' };
+    let result: HelperResult = { ok: false, text: 'The clap helper on this computer did not answer.' };
     try {
       const answer = await fetch(HELPER_ADDRESS, {
         method: 'POST',
@@ -92,7 +119,7 @@ export function doOnComputer(data: string): Promise<void> {
     await apiFetch('/v1/computer/result', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, ok: result.ok, text: result.text.slice(0, 500) }),
+      body: JSON.stringify({ ...result, id, text: result.text.slice(0, 500) }),
     });
   }).catch(() => {}); // Jarvis stops waiting by himself and says so.
   return last;

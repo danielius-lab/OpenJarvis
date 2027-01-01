@@ -20,6 +20,7 @@ from openjarvis.server.computer import (
     ComputerResult,
 )
 from openjarvis.server.reminders import CANCEL, REMINDER_TOOLS, SET, reminders, use_tool
+from openjarvis.server.screen import screen_tools
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +115,9 @@ def _weather(city: str, now: datetime) -> str:
 class LookUps:
     """The things looked up, and done on the computer, for one answer."""
 
-    def __init__(self, now: datetime, computer: bool = False) -> None:
+    def __init__(self, now: datetime, computer: bool = False, asked: str = "") -> None:
         self.now = now
+        self.asked = asked  # The user's own words, which decide what he may see.
         self.computer = computer  # Whether the user's computer can be reached.
         self.started = asyncio.Event()
         self.found: List[str] = []
@@ -131,7 +133,9 @@ class LookUps:
     @property
     def tools(self) -> List[Dict[str, Any]]:
         """What the model may use now."""
-        tools = [*TOOLS, COMPUTER_TOOL] if self.may_control else list(TOOLS)
+        tools = list(TOOLS)
+        if self.may_control:
+            tools += [COMPUTER_TOOL, *screen_tools(self.asked)]
         return [*tools, *REMINDER_TOOLS] if self.may_remind else tools
 
     def is_reminder(self, name: str) -> bool:
@@ -147,6 +151,17 @@ class LookUps:
             worked, text = False, "The reminder did not work."
         self.reminded.append(text)
         return worked, text
+
+    def screen_wish(self, name: str, arguments: str) -> str | None:
+        """What to find out or do on the screen, if this call is about that."""
+        allowed = screen_tools(self.asked) if self.may_control else []
+        if name not in [tool["function"]["name"] for tool in allowed]:
+            return None
+        try:
+            values = json.loads(arguments or "{}")
+            return str(values.get("task") or values.get("question") or self.asked)
+        except (ValueError, AttributeError):
+            return self.asked
 
     def computer_request(self, name: str, arguments: str) -> ComputerRequest | None:
         """What to send to the computer for this call, if that is what it is."""

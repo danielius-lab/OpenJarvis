@@ -678,6 +678,10 @@ class CannotDo(Exception):
     """Why something did not work, in words that Jarvis can say."""
 
 
+class Stopped(CannotDo):
+    """The user wants the mouse back: do nothing more."""
+
+
 def words_of(text):
     """The words of a name in small letters, without the ones that say little."""
     words = "".join(c if c.isalnum() else " " for c in text.lower()).split()
@@ -720,9 +724,19 @@ class KeyInput(ctypes.Structure):
     ]
 
 
+class MouseInput(ctypes.Structure):
+    _fields_ = [
+        ("x", c_int),
+        ("y", c_int),
+        ("wheel", c_int),
+        ("flags", c_uint32),
+        ("time", c_uint32),
+        ("extra", ctypes.c_size_t),
+    ]
+
+
 class AnyInput(ctypes.Union):
-    # The size of the largest kind, which is that of a mouse move.
-    _fields_ = [("key", KeyInput), ("room", ctypes.c_size_t * 4)]
+    _fields_ = [("key", KeyInput), ("mouse", MouseInput)]
 
 
 class Input(ctypes.Structure):
@@ -746,6 +760,316 @@ KEYS = {
 }
 # Without this mark Windows takes them for the keys of the number pad.
 EXTENDED_KEYS = {0x5B, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x2C, 0x25, 0x26, 0x27, 0x28}
+
+
+class Guid(ctypes.Structure):
+    _fields_ = [
+        ("a", c_uint32),
+        ("b", c_uint16),
+        ("c", c_uint16),
+        ("d", ctypes.c_ubyte * 8),
+    ]
+
+    @classmethod
+    def of(cls, text):
+        import uuid
+
+        return cls.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+class Variant(ctypes.Structure):
+    _fields_ = [
+        ("kind", c_uint16),
+        ("unused", c_uint16 * 3),
+        ("value", c_void_p),
+        ("more", c_void_p),
+    ]
+
+
+class Box(ctypes.Structure):
+    _fields_ = [("left", c_int), ("top", c_int), ("right", c_int), ("bottom", c_int)]
+
+
+class Point(ctypes.Structure):
+    _fields_ = [("x", c_int), ("y", c_int)]
+
+
+def com(thing, number, *arguments, types=None):
+    """Call a Windows object's method by its *number* in the official headers."""
+    methods = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(c_void_p)))[0]
+    types = types or [c_void_p] * len(arguments)
+    method = ctypes.WINFUNCTYPE(c_int, c_void_p, *types)(methods[number])
+    result = method(thing, *arguments)
+    if result < 0:
+        raise OSError(f"Windows said {result & 0xFFFFFFFF:#x}")
+
+
+def release(thing):
+    if thing:
+        methods = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(c_void_p)))[0]
+        ctypes.WINFUNCTYPE(c_uint32, c_void_p)(methods[2])(thing)
+
+
+class Control:
+    """A button, field or text in a window, as screen readers know it."""
+
+    KINDS = {
+        **{50000: "button", 50002: "checkbox", 50003: "dropdown", 50004: "field"},
+        **{50005: "link", 50007: "item", 50011: "menu item", 50013: "option"},
+        **{50015: "slider", 50019: "tab", 50020: "text", 50024: "item"},
+        **{50029: "item", 50030: "document", 50031: "button"},
+    }
+
+    def __init__(self, kind, name, value, box, password=False, focused=False):
+        self.kind, self.name, self.value, self.box = kind, name, value, box
+        self.password, self.focused = password, focused
+
+    @property
+    def middle(self):
+        left, top, right, bottom = self.box
+        return (left + right) // 2, (top + bottom) // 2
+
+    def shown(self, number):
+        """What Jarvis gets to know about it."""
+        value = "" if self.password else self.value[:100]
+        told = {"n": number, "kind": self.kind, "name": self.name[:100]}
+        if value and value != self.name:
+            told["value"] = value
+        if self.focused:
+            told["focused"] = True
+        return told
+
+
+class ScreenReader:
+    """Reads the controls of windows with UI Automation, which Windows has."""
+
+    TYPE, NAME, BOX, ENABLED = 30003, 30005, 30001, 30010
+    PASSWORD, OFF_SCREEN, VALUE, FOCUSED = 30019, 30022, 30045, 30008
+    WITH_ALL_INSIDE = 7
+    MOST = 3000  # A page can have endless rows.
+
+    def __enter__(self):
+        self.ole = ctypes.WinDLL("ole32")
+        self.text = ctypes.WinDLL("oleaut32")
+        self.text.SysFreeString.argtypes = [c_void_p]
+        self.text.VariantClear.argtypes = [c_void_p]
+        self.ole.CoCreateInstance.argtypes = [c_void_p, c_void_p, c_uint32] + [
+            c_void_p
+        ] * 2
+        self.kept = []
+        self.started = self.ole.CoInitializeEx(None, 0) >= 0
+        try:
+            self.root = c_void_p()
+            result = self.ole.CoCreateInstance(
+                byref(Guid.of("ff48dba4-60ef-4201-aa87-54103eef594e")),
+                None,
+                1,
+                byref(Guid.of("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee")),
+                byref(self.root),
+            )
+            if result < 0:
+                raise OSError("Windows has no UI Automation")
+            self.kept.append(self.root)
+            self.every = self._get(self.root, 18)
+            self.wanted = self._get(self.root, 20)
+            for number in (self.TYPE, self.NAME, self.BOX, self.ENABLED):
+                com(self.wanted, 3, number, types=[c_int])
+            for number in (self.PASSWORD, self.OFF_SCREEN, self.VALUE, self.FOCUSED):
+                com(self.wanted, 3, number, types=[c_int])
+        except Exception:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        for thing in reversed(self.kept):
+            release(thing)
+        if self.started:
+            self.ole.CoUninitialize()
+
+    def _get(self, thing, number):
+        found = c_void_p()
+        com(thing, number, byref(found))
+        self.kept.append(found)
+        return found
+
+    @staticmethod
+    def _number(thing, number):
+        value = c_int()
+        com(thing, number, byref(value))
+        return value.value
+
+    def _flag(self, thing, number, unknown=False):
+        """A yes or no; *unknown* when the program cannot tell."""
+        try:
+            return bool(self._number(thing, number))
+        except OSError:
+            return unknown
+
+    def _name(self, thing):
+        text = c_void_p()
+        com(thing, 55, byref(text))
+        name = ctypes.wstring_at(text) if text else ""
+        self.text.SysFreeString(text)
+        return " ".join(name.split())
+
+    def _value(self, thing):
+        held = Variant()
+        com(thing, 12, self.VALUE, byref(held), types=[c_int, c_void_p])
+        text = ctypes.wstring_at(held.value) if held.kind == 8 and held.value else ""
+        self.text.VariantClear(byref(held))
+        return text
+
+    def controls(self, window, room):
+        """What a person can see and use in *window*, within *room*."""
+        element, found = c_void_p(), c_void_p()
+        com(self.root, 6, window, byref(element))
+        try:
+            com(
+                element,
+                8,
+                self.WITH_ALL_INSIDE,
+                self.every,
+                self.wanted,
+                byref(found),
+                types=[c_int, c_void_p, c_void_p, c_void_p],
+            )
+        finally:
+            release(element)
+        if not found:
+            return []
+        controls = []
+        try:
+            for i in range(min(self._number(found, 3), self.MOST)):
+                part = c_void_p()
+                com(found, 4, i, byref(part), types=[c_int, c_void_p])
+                try:
+                    control = self._control(part, room)
+                finally:
+                    release(part)
+                if control:
+                    controls.append(control)
+        finally:
+            release(found)
+        return controls
+
+    def _control(self, part, room):
+        kind = Control.KINDS.get(self._number(part, 53))
+        if not kind or self._flag(part, 70):
+            return None
+        if kind != "text" and not self._flag(part, 60):
+            return None
+        box = Box()
+        com(part, 75, byref(box))
+        seen = (
+            max(box.left, room.left),
+            max(box.top, room.top),
+            min(box.right, room.right),
+            min(box.bottom, room.bottom),
+        )
+        if seen[2] - seen[0] < 3 or seen[3] - seen[1] < 3:
+            return None
+        name = self._name(part)
+        writable = kind in ("field", "document")
+        if not name and not writable:
+            return None  # Nobody could tell what it does.
+        password = self._flag(part, 67, unknown=True)
+        value = ""
+        if not password and (writable or kind in ("dropdown", "slider")):
+            value = self._value(part)
+        return Control(kind, name, value, seen, password, self._flag(part, 58))
+
+
+def jpeg(bitmap):
+    """The bytes of a picture that Windows holds."""
+    plus, ole = ctypes.WinDLL("gdiplus"), ctypes.WinDLL("ole32")
+    kernel = ctypes.WinDLL("kernel32")
+    plus.GdipCreateBitmapFromHBITMAP.argtypes = [c_void_p] * 3
+    plus.GdipSaveImageToStream.argtypes = [c_void_p] * 4
+    plus.GdipDisposeImage.argtypes = [c_void_p]
+    plus.GdiplusShutdown.argtypes = [c_void_p]
+    ole.GetHGlobalFromStream.argtypes = [c_void_p] * 2
+    for name in ("GlobalLock", "GlobalUnlock", "GlobalSize"):
+        getattr(kernel, name).argtypes = [c_void_p]
+    kernel.GlobalLock.restype = c_void_p
+    kernel.GlobalSize.restype = ctypes.c_size_t
+    token, image, stream, memory = c_void_p(), c_void_p(), c_void_p(), c_void_p()
+    plus.GdiplusStartup(byref(token), byref((c_uint32 * 6)(1)), None)
+    try:
+        kind = Guid.of("557cf401-1a04-11d3-9a73-0000f81ef32e")
+        if plus.GdipCreateBitmapFromHBITMAP(bitmap, None, byref(image)):
+            raise OSError("no picture")
+        ole.CreateStreamOnHGlobal(None, 1, byref(stream))
+        if plus.GdipSaveImageToStream(image, stream, byref(kind), None):
+            raise OSError("no picture file")
+        ole.GetHGlobalFromStream(stream, byref(memory))
+        start = kernel.GlobalLock(memory)
+        try:
+            return ctypes.string_at(start, kernel.GlobalSize(memory))
+        finally:
+            kernel.GlobalUnlock(memory)
+    finally:
+        release(stream)
+        if image:
+            plus.GdipDisposeImage(image)
+        plus.GdiplusShutdown(token)
+
+
+def picture_of(window, box, in_front, widest=1600):
+    """A JPEG of one window, or None when it stayed black."""
+    user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    user.GetDC.argtypes, user.GetDC.restype = [c_void_p], c_void_p
+    user.ReleaseDC.argtypes = [c_void_p, c_void_p]
+    user.PrintWindow.argtypes = [c_void_p, c_void_p, c_uint32]
+    gdi.CreateCompatibleDC.argtypes = [c_void_p]
+    gdi.CreateCompatibleBitmap.argtypes = [c_void_p, c_int, c_int]
+    gdi.SelectObject.argtypes = [c_void_p, c_void_p]
+    for name in ("CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject"):
+        getattr(gdi, name).restype = c_void_p
+    gdi.DeleteDC.argtypes = gdi.DeleteObject.argtypes = [c_void_p]
+    gdi.SetStretchBltMode.argtypes = [c_void_p, c_int]
+    gdi.GetPixel.argtypes, gdi.GetPixel.restype = [c_void_p, c_int, c_int], c_uint32
+    place = [c_void_p, c_int, c_int, c_int, c_int]
+    gdi.BitBlt.argtypes = [*place, c_void_p, c_int, c_int, c_uint32]
+    gdi.StretchBlt.argtypes = [*place, *place, c_uint32]
+    width, height = box.right - box.left, box.bottom - box.top
+    small = min(1, widest / max(width, height))
+    size = max(1, round(width * small)), max(1, round(height * small))
+    copy = 0x00CC0020
+    made = []
+
+    def canvas(wide, high):
+        paper = gdi.CreateCompatibleDC(screen)
+        picture = gdi.CreateCompatibleBitmap(screen, wide, high)
+        before = gdi.SelectObject(paper, picture)
+        made.append((paper, picture, before))
+        return paper
+
+    screen = user.GetDC(None)
+    try:
+        full = canvas(width, height)
+        if in_front:
+            gdi.BitBlt(
+                full, 0, 0, width, height, screen, box.left, box.top, copy | 0x40000000
+            )
+        else:
+            user.PrintWindow(window, full, 2)
+        spots = [(x * width // 9, y * height // 9) for x in range(9) for y in range(9)]
+        if not any(gdi.GetPixel(full, *spot) for spot in spots):
+            return None
+        little = canvas(*size)
+        gdi.SetStretchBltMode(little, 4)
+        gdi.StretchBlt(little, 0, 0, *size, full, 0, 0, width, height, copy)
+        # A picture can only be saved when nobody draws on it.
+        gdi.SelectObject(little, made[1][2])
+        return jpeg(made[1][1])
+    finally:
+        for paper, picture, before in made:
+            gdi.SelectObject(paper, before)
+            gdi.DeleteDC(paper)
+            gdi.DeleteObject(picture)
+        user.ReleaseDC(None, screen)
+
 
 # Parts of Windows, whose names in the Start menu depend on its language.
 WINDOWS_PLACES = {
@@ -792,6 +1116,9 @@ class Computer:
         self.store_apps = {}
         self.power_timer = None
         self.opening = None  # When something was opened, and the windows then.
+        self.looks = 0
+        self.seen = None  # The window last read, and its controls by number.
+        self.mouse = None  # Where he left the mouse.
         self.api = api = ctypes.WinDLL("user32")
         self.kernel = ctypes.WinDLL("kernel32")
         self.visitor = ctypes.WINFUNCTYPE(c_int, c_void_p, c_ssize_t)
@@ -806,6 +1133,11 @@ class Computer:
             getattr(api, name).argtypes = [c_void_p, ctypes.c_wchar_p, c_int]
         for name in ("IsWindow", "IsWindowVisible", "IsIconic", "SetForegroundWindow"):
             getattr(api, name).argtypes = [c_void_p]
+        api.GetWindowRect.argtypes = [c_void_p, c_void_p]
+        api.GetCursorPos.argtypes = [c_void_p]
+        api.WindowFromPoint.argtypes, api.WindowFromPoint.restype = [Point], c_void_p
+        api.GetAncestor.argtypes = [c_void_p, c_uint32]
+        api.GetAncestor.restype = c_void_p
         self.kernel.OpenProcess.argtypes = [c_uint32, c_int, c_uint32]
         self.kernel.OpenProcess.restype = c_void_p
         self.kernel.CloseHandle.argtypes = [c_void_p]
@@ -825,26 +1157,51 @@ class Computer:
             "media": self.media,
             "window": self.window,
             "power": self.power,
+            "look": self.look,
+            "read_controls": self.read_controls,
+            "click": self.click,
+            "type_in": self.type_in,
+            "scroll": self.scroll,
         }
 
     def do(self, action, value):
         """Do it; gives whether it worked and what to tell Jarvis."""
+
+        def no(text, **more):
+            return {"ok": False, "text": text, **more}
+
         if not self.helper.settings.control:
-            return False, "The user turned computer control off in the clap helper."
+            return no("The user turned computer control off in the clap helper.")
         if self.helper.playing:
             # Keys pressed by a program can look like cheating to a game.
-            return False, "Not while a game is running."
+            return no("Not while a game is running.", stop=True)
         work = self.actions.get(action)
         if not work:
-            return False, "The clap helper on this computer is too old for that."
+            return no("The clap helper on this computer is too old for that.")
         with self.busy:
             try:
-                return True, work(value.strip())
+                self._use_real_pixels()
+                result = work(value.strip())
+                return {
+                    "ok": True,
+                    **(result if isinstance(result, dict) else {"text": result}),
+                }
+            except Stopped as reason:
+                return no(str(reason), stop=True)
             except CannotDo as reason:
-                return False, str(reason)
+                return no(str(reason))
             except Exception as error:
                 self.helper.say(f"Could not do {action}: {error!r}", important=True)
-                return False, "Windows did not allow it."
+                return no("Windows did not allow it.")
+
+    def _use_real_pixels(self):
+        """Without this, places are wrong on a screen that makes things bigger."""
+        try:
+            change = self.api.SetThreadDpiAwarenessContext
+        except AttributeError:
+            return  # An old Windows.
+        change.argtypes, change.restype = [c_void_p], c_void_p
+        change(c_void_p(-4))
 
     # Windows and keys
 
@@ -964,6 +1321,220 @@ class Computer:
             raise CannotDo("I do not type into command windows, to be safe.")
         self._bring_forward(window)
 
+    # Seeing and clicking
+
+    UNSAFE = (*CONSOLES, "regedit")
+    MOVED = 40  # Pixels; a touch of the table is not the user taking over.
+    MOST_CONTROLS, MOST_TEXTS = 90, 40
+    LEFT_DOWN, LEFT_UP, WHEEL = 2, 4, 0x0800
+
+    def _box(self, window):
+        box = Box()
+        self.api.GetWindowRect(window, byref(box))
+        return box
+
+    def _title(self, window):
+        return next((title for w, title in self._windows() if w == window), "")
+
+    def _mouse_now(self):
+        point = Point()
+        self.api.GetCursorPos(byref(point))
+        return point.x, point.y
+
+    def _check_mouse(self, start=False):
+        now = self._mouse_now()
+        if start or self.mouse is None:
+            self.mouse = now
+        elif math.dist(now, self.mouse) > self.MOVED:
+            raise Stopped("The user moved the mouse, so I stopped.")
+
+    def _mouse_to(self, place):
+        self.api.SetCursorPos(*map(int, place))
+        time.sleep(0.05)
+        self.mouse = self._mouse_now()
+
+    def _mouse_does(self, *steps):
+        inputs = (Input * len(steps))()
+        for item, (flags, wheel) in zip(inputs, steps):
+            item.kind = 0
+            item.of.mouse = MouseInput(flags=flags, wheel=wheel)
+        if self.api.SendInput(len(steps), inputs, sizeof(Input)) != len(steps):
+            raise CannotDo("Windows did not let me use the mouse.")
+
+    def _menus_of(self, window):
+        """Open menus and lists are windows of their own, above their program."""
+        found = []
+        program, other = c_uint32(), c_uint32()
+        self.api.GetWindowThreadProcessId(window, byref(program))
+
+        def visit(candidate, _):
+            if candidate == window:
+                return 0  # What follows is behind it.
+            self.api.GetWindowThreadProcessId(candidate, byref(other))
+            if (
+                other.value == program.value
+                and self.api.IsWindowVisible(candidate)
+                and not self._cloaked(candidate)
+            ):
+                found.append(candidate)
+            return 1
+
+        self.api.EnumWindows(self.visitor(visit), 0)
+        # A second window of the same program has a title; menus do not.
+        titled = {w for w, _ in self._windows()}
+        jarvis = self._jarvis_windows()
+        return [w for w in found if w not in titled and w not in jarvis]
+
+    def _jarvis_windows(self):
+        """His own window, and the one of this helper, are never clicked."""
+        text, found = ctypes.create_unicode_buffer(512), set()
+
+        def visit(window, _):
+            self.api.GetWindowTextW(window, text, 512)
+            if text.value == TITLE or text.value.startswith("OpenJarvis"):
+                found.add(window)
+            return 1
+
+        self.api.EnumWindows(self.visitor(visit), 0)
+        return found
+
+    def _controls(self, window):
+        """All controls, with the window each is in."""
+        places = [*self._menus_of(window), window]
+        with ScreenReader() as reader:
+            return [
+                (place, control)
+                for place in places
+                for control in reader.controls(place, self._box(place))
+            ]
+
+    def look(self, _):
+        """A picture of the window the user means, without what is around it."""
+        import base64
+
+        self._wait_for_opened()
+        window = self._target()
+        title, box = self._title(window), self._box(window)
+        picture = None
+        if self.api.GetForegroundWindow() != window:
+            # Often Jarvis lies over it; some programs can still be drawn.
+            picture = picture_of(window, box, in_front=False)
+        if not picture:
+            self._bring_forward(window)
+            picture = picture_of(window, self._box(window), in_front=True)
+        if not picture:
+            raise CannotDo("That window does not let me see it.")
+        self.helper.say(f"Jarvis looked at this window: {title[:60]}")
+        return {"text": title[:200], "picture": base64.b64encode(picture).decode()}
+
+    def read_controls(self, value):
+        """The buttons, fields and texts of the window the user means, by number."""
+        start = value == "start"
+        self._check_mouse(start)
+        if start:
+            self._wait_for_opened()
+        else:
+            time.sleep(0.7)  # What was clicked needs a moment.
+        window = self._target()
+        program = self._program(window)
+        if program in self.UNSAFE:
+            raise CannotDo("I do not use command windows, to be safe.")
+        self._bring_forward(window)
+        for wait in (0.8, 1.5, 0):
+            found = self._controls(window)
+            # Browsers only start to tell when somebody asks.
+            if len(found) > 12 or not wait:
+                break
+            time.sleep(wait)
+        self.looks += 1
+        numbered, shown = {}, []
+        room = {True: self.MOST_TEXTS, False: self.MOST_CONTROLS}
+        last = ""
+        for place, control in found:
+            is_text = control.kind == "text"
+            if not room[is_text] or (is_text and control.name == last):
+                continue
+            room[is_text] -= 1
+            last = control.name
+            numbered[len(numbered) + 1] = place, control
+            shown.append(control.shown(len(numbered)))
+        self.seen = self.looks, window, numbered
+        screen = {"look": self.looks, "program": program, "controls": shown}
+        return {"text": self._title(window)[:200], "screen": screen}
+
+    def _find_again(self, asked):
+        """The control that was shown, if it is still there and the same."""
+        changed = CannotDo("The window changed, so I did not click.")
+        look, window, numbered = self.seen or (0, None, {})
+        place, old = numbered.get(asked["n"], (None, None))
+        if asked["look"] != look or not old or asked["name"] != old.name[:100]:
+            raise changed
+        if not self.api.IsWindow(window) or not self.api.IsWindowVisible(window):
+            raise changed
+        if self._program(window) in self.UNSAFE or window in self._jarvis_windows():
+            raise changed
+        self._check_mouse(asked.get("start") is True)
+        self._bring_forward(window)
+        same = [
+            control
+            for now, control in self._controls(window)
+            if (now, control.kind, control.name) == (place, old.kind, old.name)
+        ]
+        if not same:
+            raise changed
+        control = min(same, key=lambda c: math.dist(c.middle, old.middle))
+        under = self.api.WindowFromPoint(Point(*control.middle))
+        if self.api.GetAncestor(under, 2) != place:
+            raise CannotDo("Another window lies over it.")
+        return window, control
+
+    def _click_on(self, control):
+        self._mouse_to(control.middle)
+        self._mouse_does((self.LEFT_DOWN, 0), (self.LEFT_UP, 0))
+
+    def click(self, value):
+        _, control = self._find_again(json.loads(value))
+        self._click_on(control)
+        return f"Clicked {control.name[:100]}."
+
+    def type_in(self, value):
+        """Write in one field, and press enter there when asked to."""
+        asked = json.loads(value)
+        window, field = self._find_again(asked)
+        text = str(asked.get("text") or "")
+        if field.password:
+            raise CannotDo("I never type passwords.")
+        if field.kind not in ("field", "document", "dropdown"):
+            raise CannotDo("That is not a place to type in.")
+        self._click_on(field)
+        time.sleep(0.2)
+        if self.api.GetForegroundWindow() != window:
+            raise CannotDo("The window changed, so I did not type.")
+        if text:
+            ctrl = KEYS["ctrl"]
+            short = len(field.value) <= 100 and "\n" not in field.value
+            if field.kind != "document" and short:
+                key, mark = KEYS["a"], 0  # Write over what is there.
+            else:
+                key, mark = KEYS["end"], 1  # Never lose a longer text.
+            self._send([(ctrl, 0, 0), (key, 0, mark), (key, 0, mark | 2), (ctrl, 0, 2)])
+            self._write(text)
+        if asked.get("enter") is True:
+            self._tap(KEYS["enter"])
+            return "Typed it and pressed enter." if text else "Pressed enter."
+        return "Typed it. It is not sent."
+
+    def scroll(self, value):
+        self._check_mouse()
+        window = (self.seen or (0, None))[1]
+        if not window or self._target() != window:
+            raise CannotDo("The window changed, so I did not scroll.")
+        self._bring_forward(window)
+        box = self._box(window)
+        self._mouse_to(((box.left + box.right) / 2, (box.top + box.bottom) / 2))
+        self._mouse_does(*[(self.WHEEL, 120 if value == "up" else -120)] * 5)
+        return f"Scrolled {value}."
+
     # What he can do
 
     def open_app(self, name):
@@ -1014,6 +1585,10 @@ class Computer:
         if not text:
             raise CannotDo("There was nothing to type.")
         self._ready_for_keys()
+        self._write(text)
+        return "Typed. It is not sent: that needs the enter key."
+
+    def _write(self, text):
         units = text.replace("\r", "").encode("utf-16-le")
         for i in range(0, len(units), 2):
             unit = int.from_bytes(units[i : i + 2], "little")
@@ -1023,7 +1598,6 @@ class Computer:
                 self._send([(shift, 0, 0), (enter, 0, 0), (enter, 0, 2), (shift, 0, 2)])
             else:
                 self._send([(0, unit, 4), (0, unit, 4 | 2)])
-        return "Typed. It is not sent: that needs the enter key."
 
     def press_keys(self, names):
         parts = names.lower().replace(" ", "").split("+")
@@ -1184,7 +1758,7 @@ def serve_computer(computer, url, port=CONTROL_PORT):
         def do_GET(self):
             if not self._allowed():
                 return self._answer(403)
-            self._answer(200, {"ready": computer.helper.settings.control})
+            self._answer(200, {"ready": computer.helper.settings.control, "sees": True})
 
         def do_POST(self):
             if not self._allowed():
@@ -1195,8 +1769,7 @@ def serve_computer(computer, url, port=CONTROL_PORT):
                 action, value = str(asked["action"]), str(asked.get("value") or "")
             except (ValueError, KeyError, TypeError, AttributeError):
                 return self._answer(400)
-            worked, text = computer.do(action, value)
-            self._answer(200, {"ok": worked, "text": text})
+            self._answer(200, computer.do(action, value))
 
         def log_message(self, *_):
             pass  # There is no console to write to.
