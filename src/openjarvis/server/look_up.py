@@ -19,6 +19,7 @@ from openjarvis.server.computer import (
     ComputerRequest,
     ComputerResult,
 )
+from openjarvis.server.reminders import CANCEL, REMINDER_TOOLS, SET, reminders, use_tool
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,8 @@ class LookUps:
         self.started = asyncio.Event()
         self.found: List[str] = []
         self.done: List[str] = []
+        self.reminded: List[str] = []
+        self.may_remind = reminders.on
 
     @property
     def may_control(self) -> bool:
@@ -128,7 +131,22 @@ class LookUps:
     @property
     def tools(self) -> List[Dict[str, Any]]:
         """What the model may use now."""
-        return [*TOOLS, COMPUTER_TOOL] if self.may_control else TOOLS
+        tools = [*TOOLS, COMPUTER_TOOL] if self.may_control else list(TOOLS)
+        return [*tools, *REMINDER_TOOLS] if self.may_remind else tools
+
+    def is_reminder(self, name: str) -> bool:
+        """Whether the tool called *name* is about reminders."""
+        return self.may_remind and name in (SET, CANCEL)
+
+    async def remind(self, name: str, arguments: str) -> tuple[bool, str]:
+        """Set or cancel a reminder: whether it worked, and what to tell the user."""
+        try:
+            worked, text = await asyncio.to_thread(use_tool, name, arguments, self.now)
+        except Exception:
+            logger.exception("A reminder failed")
+            worked, text = False, "The reminder did not work."
+        self.reminded.append(text)
+        return worked, text
 
     def computer_request(self, name: str, arguments: str) -> ComputerRequest | None:
         """What to send to the computer for this call, if that is what it is."""
@@ -148,6 +166,8 @@ class LookUps:
 
     async def run(self, name: str, arguments: str) -> str:
         """Do what the model asked for. Never raises."""
+        if self.is_reminder(name):
+            return (await self.remind(name, arguments))[1]
         self.started.set()
         try:
             values = json.loads(arguments or "{}")

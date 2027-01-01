@@ -40,6 +40,8 @@ from openjarvis.server.models import (
     StreamChoice,
     UsageInfo,
 )
+from openjarvis.server.reminders import OFFLINE_REPLY as NO_REMINDERS_REPLY
+from openjarvis.server.reminders import is_reminder, reminder_rules
 from openjarvis.server.sse_keepalive import with_keepalive
 from openjarvis.server.think import needs_thought
 
@@ -191,6 +193,7 @@ async def _live_app_facts(messages, app_config, online=False) -> tuple[str, str,
     questions = [m.content for m in messages if m.role == "user" and m.content]
     try:
         from openjarvis.connectors.live import (
+            can_answer,
             live_facts,
             missing_app,
             topics_for,
@@ -201,6 +204,9 @@ async def _live_app_facts(messages, app_config, online=False) -> tuple[str, str,
         if not topics:
             return "", "", False
         now = _local_now(app_config)
+        if online and topics == ["tasks"]:
+            if not await asyncio.to_thread(can_answer, questions):
+                return "", "", False  # He has a list of his own in his memory.
         if online and topics == ["weather"]:
             return await asyncio.to_thread(weather_facts, questions, now), "", False
         reply = await asyncio.to_thread(missing_app, questions)
@@ -354,6 +360,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             use_server_agent = False
         # Nor can they reach the user's computer.
         elif request_body.computer and asked and is_command(asked[-1] or ""):
+            use_server_agent = False
+        # Nor can they set reminders.
+        elif model.startswith("groq/") and asked and is_reminder(asked[-1] or ""):
             use_server_agent = False
     local_model = getattr(request.app.state, "model", "") or ""
     if (
@@ -1281,8 +1290,11 @@ async def _handle_stream(
     use_groq = use_cloud and get_provider(model) == "groq"
     questions = [m.content for m in req.messages if m.role == "user" and m.content]
     command = bool(questions) and is_command(questions[-1])
+    reminder = bool(questions) and is_reminder(questions[-1])
     if use_groq and req.computer and command:
         look_ups_allowed = True  # "Open my email" is not a question about it.
+    elif use_groq and reminder and not fixed_reply:
+        look_ups_allowed = True  # Nor is "remind me to check my email".
     elif not fixed_reply:
         facts, fixed_reply, private = await _live_app_facts(
             req.messages, app_config, online=use_groq
@@ -1329,13 +1341,15 @@ async def _handle_stream(
             nonlocal actual_telemetry_engine
             look_ups = None
             if look_ups_allowed:
-                look_ups = LookUps(_local_now(app_config), computer=req.computer)
+                now = _local_now(app_config)
+                look_ups = LookUps(now, computer=req.computer)
             think = needs_thought(query_text)
             asked = _add_smart_rules(messages, think)
             if look_ups:
                 asked = _add_rules(asked, LOOK_UP_RULES)
                 if req.computer:
                     asked = _add_rules(asked, COMPUTER_RULES)
+                asked = _add_rules(asked, reminder_rules(now))
             if command and not req.computer:
                 asked = _add_rules(asked, COMPUTER_MISSING)
             tokens = stream_cloud(
@@ -1388,6 +1402,12 @@ async def _handle_stream(
                 actual_telemetry_engine = "ollama"
                 if command and req.computer:
                     yield OFFLINE_REPLY
+                    return
+                if look_ups and look_ups.reminded:
+                    yield " ".join(look_ups.reminded)
+                    return
+                if reminder:
+                    yield NO_REMINDERS_REPLY
                     return
                 known = messages
                 if look_ups and look_ups.found:

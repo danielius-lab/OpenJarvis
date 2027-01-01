@@ -15,7 +15,7 @@ async function titles(desktop: boolean) {
 describe('Settings sections', () => {
   it('shows only what works on the web', async () => {
     expect(await titles(false)).toEqual([
-      'Appearance', 'Connected apps', 'Computer control', 'Clap to open', 'API keys', 'Speech', 'Data', 'Connection', 'Answers', 'About',
+      'Appearance', 'Connected apps', 'Reminders', 'Computer control', 'Clap to open', 'API keys', 'Speech', 'Data', 'Connection', 'Answers', 'About',
     ]);
   });
 
