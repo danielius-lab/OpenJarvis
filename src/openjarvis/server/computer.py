@@ -28,7 +28,10 @@ COMPUTER_RULES = (
     "You can also control the user's Windows computer with control_computer. Use it "
     "whenever they ask for something to be done there, and never claim to have done "
     "it without calling it. For several steps, make all the calls at once, in order. "
-    "Only do what they asked for."
+    "Only do what they asked for. Google means the browser Google Chrome. Use "
+    "Microsoft Edge only when they say Edge: open that app first, then the website. "
+    "To search on a website, open the address of its results, such as "
+    "youtube.com/results?search_query=cats, instead of typing."
 )
 COMPUTER_MISSING = (
     "You cannot reach the user's computer now. If they want something done on it, "
@@ -103,6 +106,47 @@ def is_command(text: str) -> bool:
     return bool(_COMMAND.match(text))
 
 
+_GOOGLE = {"google", "google browser", "the google", "chrome", "browser"}
+_GOOGLE_HOME = re.compile(
+    r"(?:https?://)?(?:www\.)?google\.[a-z.]{2,6}/?(?:webhp)?/?", re.I
+)
+
+
+def in_the_right_browser(calls: list, asked: str) -> list:
+    """The tool *calls* with the browser the user means.
+
+    "Google" alone is Google Chrome, never the browser that Windows prefers.
+    """
+    edge = bool(re.search(r"\bedge\b", asked, re.I))
+    fixed = []
+    opened_edge = False
+    for call in calls:
+        try:
+            values = json.loads(call["arguments"]) if call["name"] == TOOL_NAME else {}
+            action, value = values.get("action"), str(values.get("value") or "")
+        except (ValueError, AttributeError):
+            action, value = None, ""
+        home = action == "open_website" and bool(_GOOGLE_HOME.fullmatch(value.strip()))
+        if action == "open_app" and "edge" in value.lower():
+            opened_edge = True
+        elif action == "open_app" and value.strip().lower() in _GOOGLE and not edge:
+            call = {**call, "arguments": json.dumps({**values, "value": _CHROME})}
+        elif home and len(calls) == 1 and not edge:
+            values = {**values, "action": "open_app", "value": _CHROME}
+            call = {**call, "arguments": json.dumps(values)}
+        elif action == "open_website" and edge and not opened_edge:
+            first = {"action": "open_app", "value": "Microsoft Edge"}
+            fixed.append(
+                {**call, "id": f"{call['id']}_edge", "arguments": json.dumps(first)}
+            )
+            opened_edge = True
+        fixed.append(call)
+    return fixed
+
+
+_CHROME = "Google Chrome"
+
+
 class ComputerRequest:
     """One thing to do; stands between the words of an answer until it is sent."""
 
@@ -116,6 +160,12 @@ class ComputerRequest:
         self.outcome: asyncio.Future[ComputerResult] = (
             asyncio.get_running_loop().create_future()
         )
+
+    @property
+    def is_enter(self) -> bool:
+        """Whether this only presses the enter key."""
+        keys = self.value.strip().lower()
+        return self.action == "press_keys" and keys in ("enter", "return")
 
     def event(self) -> str:
         """The request as the page receives it."""

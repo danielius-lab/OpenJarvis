@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from openjarvis.server import cloud_router, computer, routes, screen
 from tests.server.test_computer import Local, _calls, _chunk, _do
 
+ADDRESS = {"n": 5, "kind": "field", "name": "Address and search bar", "focused": True}
 PLAY = {"n": 1, "kind": "button", "name": "Play"}
 SEND = {"n": 2, "kind": "button", "name": "Send"}
 CHAT = {"n": 3, "kind": "field", "name": "Message Tom"}
@@ -42,7 +43,7 @@ def talk(monkeypatch, tmp_path):
     app.state.engine, app.state.model = Local(), "small"
     app.include_router(routes.router)
 
-    def ask(text, replies, connected=True, title="Music", **helper):
+    def ask(text, replies, connected=True, title="Music", program="app", **helper):
         replies = iter(replies)
         sent.clear()
         ask.did = []
@@ -52,8 +53,8 @@ def talk(monkeypatch, tmp_path):
             "text": title,
             "screen": {
                 "look": 7,
-                "program": "app",
-                "controls": [PLAY, SEND, CHAT, FIND],
+                "program": program,
+                "controls": [ADDRESS, PLAY, SEND, CHAT, FIND],
             },
         }
         answers.update(helper)
@@ -255,3 +256,42 @@ def test_what_needs_a_yes(kind, name, asks):
 def test_what_counts_as_a_yes(text, agrees):
     screen._waiting[:] = [screen.Job("x", "x", asked_at=time.monotonic())]
     assert (screen.agreed_job(text) is not None) is agrees
+
+
+def test_never_writes_in_the_address_line(talk):
+    steps = [
+        _step(do="type", n=5, text="lofi", enter=True),
+        _step(do="type", n=4, text="lofi", enter=True),
+        _step(do="done", say="Found."),
+    ]
+    assert talk("Search for lofi", [_use(), *steps]) == "On it. Found."
+    assert [typed["n"] for typed in _done(talk, "type_in")] == [4]
+    assert "not of the page" in talk.sent[1]["messages"][1]["content"]
+    assert "use [4]" in talk.sent[2]["messages"][1]["content"]
+
+
+def test_typing_on_a_website_goes_into_its_own_search(talk):
+    calls = _calls(
+        _do("type_text", "lofi", "Searching."), _do("press_keys", "enter", "Done.")
+    )
+    words = talk("Write lofi", [calls], title="YouTube", program="chrome")
+    assert words == "Searching."
+    assert [action for action, _ in talk.did] == ["read_controls", "type_in"]
+    typed = _done(talk, "type_in")[0]
+    assert (typed["name"], typed["text"], typed["enter"]) == ("Search", "lofi", True)
+
+
+def test_typing_in_an_app_stays_as_it_was(talk):
+    calls = _calls(_do("type_text", "hi", "Typed."), _do("press_keys", "enter"))
+    assert talk("Type hi and press enter", [calls], program="notepad") == "Typed."
+    assert talk.did[1:] == [("type_text", "hi"), ("press_keys", "enter")]
+
+
+def test_a_message_on_a_website_still_needs_a_yes(talk):
+    only_chat = {"look": 7, "program": "chrome", "controls": [ADDRESS, CHAT]}
+    only_chat["controls"][1] = {**CHAT, "focused": True}
+    calls = _calls(_do("type_text", "hi"), _do("press_keys", "enter"))
+    chat = {"ok": True, "text": "Tom", "screen": only_chat}
+    words = talk("Type hi and press enter", [calls], read_controls=chat)
+    assert 'send "hi"' in words
+    assert [typed["enter"] for typed in _done(talk, "type_in")] == [False]

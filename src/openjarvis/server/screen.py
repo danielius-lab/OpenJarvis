@@ -129,8 +129,8 @@ _RISKY = re.compile(
     r"t\u0119sti)\b",
     re.I,
 )
-_SEARCH = re.compile(r"\b(?:search|find|ie\u0161koti|paie\u0161ka)\b", re.I)
-_ADDRESS = re.compile(r"\b(?:address|url|adres\w*)\b", re.I)
+_SEARCH = re.compile(r"\b(?:search|find|ie\u0161ko\w*|paie\u0161k\w*)\b", re.I)
+_ADDRESS = re.compile(r"\b(?:address|adres\w*)\b", re.I)
 _MONEY = re.compile(
     r"\b(?:bank|banking|bankas|paypal|swedbank|seb|luminor|citadele|revolut|wise|"
     r"binance|coinbase|password manager|bitwarden|1password|lastpass|keepass)\b",
@@ -150,6 +150,18 @@ def is_address(name: str) -> bool:
     return bool(_ADDRESS.search(name))
 
 
+def page_box(screen: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Where to write on the page that is open: never the browser's address line."""
+    boxes = [
+        c
+        for c in screen.get("controls", [])
+        if c["kind"] in ("field", "dropdown") and not is_address(c["name"])
+    ]
+    focused = [c for c in boxes if c.get("focused") and c["kind"] == "field"]
+    searches = [c for c in boxes if is_search(c["name"])]
+    return next(iter([*focused, *searches]), None)
+
+
 def needs_yes(action: str, control: Dict[str, Any], enter: bool = False) -> bool:
     """Whether the user has to agree before this is done."""
     name = str(control.get("name") or "")
@@ -161,7 +173,7 @@ def needs_yes(action: str, control: Dict[str, Any], enter: bool = False) -> bool
 
 
 _STEPS = 12
-_KINDS_TO_TYPE = ("field", "document", "dropdown")
+KINDS_TO_TYPE = ("field", "document", "dropdown")
 _MAX_SCREEN = 5500  # Characters; the free limit is 8000 tokens a minute.
 _LONGEST_PAUSE = 25.0
 # Another model when the first has used up its limit for this minute.
@@ -183,7 +195,9 @@ Answer with one JSON object and nothing else, one of:
 {"do": "give_up", "say": "one short sentence on why it cannot be done"}
 Only do what they asked for. "enter" is true only to start a search or send a message.
 Say done only when the window shows that it worked. Do not repeat a step that changed
-nothing. Never type a password, a code or a card number: give up and say they must."""
+nothing. To search or write on a website, use a box of the page itself, never the
+address line of the browser. Never type a password, a code or a card number: give up
+and say they must."""
 
 SAY_LOST = "Sorry, I could not finish that. I stopped."
 SAY_BUSY = (
@@ -258,13 +272,16 @@ def _described(window: str, screen: Dict[str, Any]) -> str:
     lines = [f"Window: {window[:120]} ({screen.get('program', '')})"]
     size = 0
     for c in screen["controls"]:
-        line = f"[{c['n']}] {c['kind']} {json.dumps(c['name'], ensure_ascii=False)}"
+        kind = c["kind"]
+        if kind in KINDS_TO_TYPE and is_address(c["name"]):
+            kind = "address line of the browser, not of the page,"
+        line = f"[{c['n']}] {kind} {json.dumps(c['name'], ensure_ascii=False)}"
         if c.get("value"):
             line += f" contains {json.dumps(c['value'], ensure_ascii=False)}"
         if c.get("focused"):
             line += " (selected)"
         size += len(line)
-        if size > _MAX_SCREEN and c["kind"] not in _KINDS_TO_TYPE:
+        if size > _MAX_SCREEN and c["kind"] not in KINDS_TO_TYPE:
             continue  # Where to write is often at the very end.
         lines.append(line)
     return "\n".join(lines)
@@ -369,11 +386,18 @@ async def use_screen(
             number = step.get("n")
             control = controls.get(number) if isinstance(number, int) else None
             if not control or (
-                doing == "type" and control["kind"] not in _KINDS_TO_TYPE
+                doing == "type" and control["kind"] not in KINDS_TO_TYPE
             ):
                 job.did.append(f"{doing} {number}: there is no such control for that")
                 continue
             name = control["name"]
+            if doing == "type" and is_address(name):
+                box = page_box(seen.screen)
+                hint = (
+                    f"use [{box['n']}] instead" if box else "scroll or wait for a box"
+                )
+                job.did.append(f"type: that is the browser's address line, {hint}")
+                continue
             value = {"look": seen.screen["look"], "n": control["n"], "name": name}
             told = f"{doing} {control['kind']} {name!r}"
             if doing == "type":
@@ -390,14 +414,17 @@ async def use_screen(
                         if not result.ok:
                             yield why_not(result)
                             return
-                    job.action, job.told = "type_in", f"press enter in {name!r}"
-                    job.value = {**value, "text": "", "enter": True}
-                    yield _ask(job, f'press enter to send "{text[:200]}"', seen.text)
+                    yield ask_first(
+                        job,
+                        "type_in",
+                        {**value, "text": "", "enter": True},
+                        f'press enter to send "{text[:200]}"',
+                        seen.text,
+                    )
                     return
             else:
                 if needs_yes("click", control):
-                    job.action, job.told, job.value = "click", told, value
-                    yield _ask(job, f'press "{name}"', seen.text)
+                    yield ask_first(job, "click", value, f'press "{name}"', seen.text)
                     return
                 asked = helper_request("click", value)
         else:
@@ -416,8 +443,11 @@ async def use_screen(
     yield SAY_LOST
 
 
-def _ask(job: Job, what: str, window: str) -> str:
-    """Wait for the user; gives the question to ask them."""
+def ask_first(
+    job: Job, action: str, value: Dict[str, Any], what: str, window: str
+) -> str:
+    """Do *action* only after a yes; gives the question to ask the user."""
+    job.action, job.value, job.told = action, value, what
     job.asked_at = time.monotonic()
     _waiting[:] = [job]
     return f'Should I {what} in "{window[:60]}"? {SAY_YES}'

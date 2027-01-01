@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computerReady, doOnComputer, findComputer, HELPER_ADDRESS, phaseFor, useComputerStore } from './computer';
+import { computerReady, doOnComputer, findComputer, HELPER_ADDRESS, NEWEST_HELPER, phaseFor, useComputerStore } from './computer';
+import { clapHelper } from './clap-helper';
 
 const json = (body: unknown) => new Response(JSON.stringify(body));
 
@@ -55,12 +56,15 @@ describe('computer control', () => {
   });
 
   it('knows whether the helper is new enough to see', async () => {
+    fetchMock.mockResolvedValue(json({ ready: true, sees: true, version: 3 }));
+    await findComputer();
+    expect(useComputerStore.getState().version).toBe(3);
     fetchMock.mockResolvedValue(json({ ready: true, sees: true }));
     await findComputer();
-    expect(useComputerStore.getState().sees).toBe(true);
+    expect(useComputerStore.getState().version).toBe(2);
     fetchMock.mockResolvedValue(json({ ready: true }));
     await findComputer();
-    expect(useComputerStore.getState().sees).toBe(false);
+    expect(useComputerStore.getState().version).toBe(1);
   });
 
   it('passes on what the helper saw', async () => {
@@ -70,5 +74,9 @@ describe('computer control', () => {
     const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ ...seen, id: '3' });
     expect(phaseFor('{"action":"look"}')).toBe('Looking at your screen...');
+  });
+
+  it('knows the same newest helper as the helper itself', () => {
+    expect(clapHelper('http://localhost:8000')).toContain(`\nVERSION = ${NEWEST_HELPER} `);
   });
 });

@@ -168,6 +168,11 @@ class LookUps:
         except (ValueError, AttributeError):
             return self.asked
 
+    def types(self, name: str, arguments: str) -> bool:
+        """Whether this call writes a text somewhere on the computer."""
+        request = self.computer_request(name, arguments)
+        return request is not None and request.action == "type_text"
+
     def computer_request(self, name: str, arguments: str) -> ComputerRequest | None:
         """What to send to the computer for this call, if that is what it is."""
         if name != TOOL_NAME or not self.may_control:

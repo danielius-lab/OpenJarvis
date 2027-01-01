@@ -17,9 +17,11 @@ from openjarvis.server.computer import ComputerRequest, ComputerResult
 from openjarvis.server.screen import (
     Do,
     Job,
+    ask_first,
     helper_request,
     is_address,
     is_search,
+    page_box,
     use_screen,
     why_not,
 )
@@ -232,6 +234,65 @@ async def _play(
         yield closing
         await do(closing)
     yield f"I searched for {what} in Spotify, but it did not start to play."
+
+
+_BROWSERS = ("chrome", "msedge", "firefox", "brave", "opera", "vivaldi")
+_PAGE_TRIES = 3
+
+
+async def write(
+    typing: ComputerRequest, enter: bool, wish: str, do: Do, key: str
+) -> AsyncIterator[str | ComputerRequest]:
+    """Type a text, on a website in a box of the page and not in the address line.
+
+    Ends with words only when it went wrong or when nothing is left to do.
+    """
+    for attempt in range(_PAGE_TRIES):
+        reading = helper_request("read_controls", "" if attempt else "start")
+        yield reading
+        seen = await do(reading)
+        if seen.stop:
+            yield why_not(seen)
+            return
+        if not seen.ok or (seen.screen or {}).get("program") not in _BROWSERS:
+            yield typing  # Not a website: where the user is writing already.
+            result = await do(typing)
+            if result.ok and enter:
+                pressing = helper_request("press_keys", "enter")
+                yield pressing
+                result = await do(pressing)
+            if not result.ok:
+                yield why_not(result)
+            return
+        box = page_box(seen.screen)
+        if box:
+            break
+        await asyncio.sleep(_TRY_AGAIN_SECONDS)
+    else:
+        task = f"Write {typing.value!r} in the right box of this page"
+        task += " and press enter there." if enter else "."
+        async for part in use_screen(Job(wish=wish, task=task), do, key):
+            yield part
+        return
+    place = {"look": seen.screen["look"], "n": box["n"], "name": box["name"]}
+    search = is_search(box["name"])
+    writing = helper_request(
+        "type_in", {**place, "text": typing.value, "enter": enter and search}
+    )
+    yield writing
+    result = await do(writing)
+    if not result.ok:
+        yield why_not(result)
+    elif enter and not search:
+        # Somebody may read it, so this goes through the usual question.
+        job = Job(wish=wish, task=f"Write {typing.value!r} there and send it.")
+        yield ask_first(
+            job,
+            "type_in",
+            {**place, "text": "", "enter": True},
+            f'press enter to send "{typing.value[:200]}"',
+            seen.text,
+        )
 
 
 def _place_to_write(screen: Dict[str, Any]) -> Dict[str, Any] | None:

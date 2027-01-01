@@ -1,4 +1,4 @@
-import { type ComputerState, findComputer, useComputerStore } from '../../lib/computer';
+import { type ComputerState, findComputer, NEWEST_HELPER, SEEING_HELPER, useComputerStore } from '../../lib/computer';
 import { Section, SettingRow } from './parts';
 
 const STATES: Record<ComputerState, { label: string; description: string }> = {
@@ -22,6 +22,10 @@ const STATES: Record<ComputerState, { label: string; description: string }> = {
 };
 
 const OLD = {
+  label: 'Connected, but there is a newer clap helper',
+  description: 'Download the clap helper below again and open it. Then Jarvis opens websites in Google Chrome.',
+};
+const BLIND = {
   label: 'Connected, but he can\'t see your screen yet',
   description: 'Download the clap helper below again and open it. Then he can see and click too.',
 };
@@ -29,9 +33,9 @@ const OLD = {
 /** Whether Jarvis can do things on this computer, and what to do if not. */
 export function ComputerControl() {
   const state = useComputerStore((s) => s.state);
-  const sees = useComputerStore((s) => s.sees);
-  const old = state === 'ready' && !sees;
-  const { label, description } = old ? OLD : STATES[state];
+  const version = useComputerStore((s) => s.version);
+  const shown = state !== 'ready' || version >= NEWEST_HELPER ? STATES[state] : version < SEEING_HELPER ? BLIND : OLD;
+  const { label, description } = shown;
   return (
     <Section title="Computer control">
       <SettingRow label={label} description={description}>

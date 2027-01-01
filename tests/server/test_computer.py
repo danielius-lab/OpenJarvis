@@ -179,3 +179,39 @@ def test_unknown_results_are_refused():
 )
 def test_commands_are_recognised(text, command):
     assert computer.is_command(text) is command
+
+
+def _browser(text, *steps):
+    calls = [
+        {"id": f"c{i}", "name": name, "arguments": json.dumps(values)}
+        for i, (name, values) in enumerate(steps)
+    ]
+    fixed = computer.in_the_right_browser(calls, text)
+    values = [json.loads(call["arguments"]) for call in fixed]
+    return [(v["action"], v["value"]) for v in values]
+
+
+@pytest.mark.parametrize(
+    ("text", "steps", "done"),
+    [
+        ("Open Google", [_do("open_app", "Google")], [("open_app", "Google Chrome")]),
+        (
+            "Open Google",
+            [_do("open_website", "https://www.google.com")],
+            [("open_app", "Google Chrome")],
+        ),
+        ("Open Edge", [_do("open_app", "Edge")], [("open_app", "Edge")]),
+        (
+            "Open YouTube in Edge",
+            [_do("open_website", "youtube.com")],
+            [("open_app", "Microsoft Edge"), ("open_website", "youtube.com")],
+        ),
+        (
+            "Open YouTube",
+            [_do("open_website", "youtube.com")],
+            [("open_website", "youtube.com")],
+        ),
+    ],
+)
+def test_google_means_chrome_and_edge_only_when_said(text, steps, done):
+    assert _browser(text, *steps) == done
