@@ -9,6 +9,7 @@ import threading
 import uuid
 import weakref
 from collections.abc import Iterator
+from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -18,6 +19,7 @@ from fastapi.responses import StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.server import claude_plan
 from openjarvis.server.computer import (
     COMPUTER_MISSING,
     COMPUTER_RULES,
@@ -43,7 +45,7 @@ from openjarvis.server.models import (
 from openjarvis.server.reminders import OFFLINE_REPLY as NO_REMINDERS_REPLY
 from openjarvis.server.reminders import is_reminder, reminder_rules
 from openjarvis.server.sse_keepalive import with_keepalive
-from openjarvis.server.think import needs_thought
+from openjarvis.server.think import needs_internet, needs_thought
 
 router = APIRouter()
 
@@ -1336,7 +1338,56 @@ async def _handle_stream(
         async def ready_reply():
             yield fixed_reply
 
-        async def groq_or_local():
+        async def claude(asked):
+            """Claude's answer, or nothing when the free brain must take over."""
+            words = claude_plan.stream(asked, _local_now(app_config))
+            answer = asyncio.ensure_future(anext(words))
+            try:
+                if req.spoken:
+                    done, _ = await asyncio.wait(
+                        {answer}, timeout=_SILENT_THINK_SECONDS
+                    )
+                    if not done:
+                        yield "Let me think. "
+                try:
+                    yield await answer
+                except Exception:
+                    return  # Already in the log.
+                async for word in words:
+                    yield word
+            finally:
+                answer.cancel()
+                await asyncio.gather(answer, return_exceptions=True)
+                await words.aclose()
+
+        async def online():
+            """Hard questions go to the user's Claude plan, the rest to Groq."""
+            nonlocal actual_telemetry_engine
+            waited = False
+            if (
+                needs_thought(query_text)
+                and not command
+                and not reminder
+                and not (look_ups_allowed and needs_internet(query_text))
+                and await claude_plan.ready(_local_now(app_config))
+            ):
+                asked = _add_smart_rules(messages, True)
+                if look_ups_allowed:
+                    asked = _add_rules(asked, claude_plan.HAND_OVER_RULES)
+                async with aclosing(claude(asked)) as words:
+                    async for word in words:
+                        yield word
+                        if word == "Let me think. ":
+                            waited = True
+                            continue
+                        actual_telemetry_engine = "claude"
+                if actual_telemetry_engine == "claude":
+                    return
+            async with aclosing(groq_or_local(waited)) as words:
+                async for word in words:
+                    yield word
+
+        async def groq_or_local(said_wait=False):
             """Use Groq, or the local model when Groq does not answer."""
             nonlocal actual_telemetry_engine
             look_ups = None
@@ -1367,8 +1418,7 @@ async def _handle_stream(
                 if look_ups:
                     looking = asyncio.ensure_future(look_ups.started.wait())
                     waiting.add(looking)
-                said_wait = False
-                if think and req.spoken:
+                if think and req.spoken and not said_wait:
                     done, _ = await asyncio.wait(
                         waiting,
                         timeout=_SILENT_THINK_SECONDS,
@@ -1455,7 +1505,7 @@ async def _handle_stream(
             if fixed_reply:
                 token_iter = ready_reply()
             elif use_groq:
-                token_iter = groq_or_local()
+                token_iter = online()
             elif use_cloud:
                 token_iter = stream_cloud(
                     model, messages, req.temperature, req.max_tokens

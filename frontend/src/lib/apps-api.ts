@@ -53,3 +53,33 @@ export async function tryApp(id: AppId): Promise<string | null> {
 export async function googleSignInUrl(): Promise<string> {
   return (await read(await apiFetch(`/v1/apps/google/start?origin=${origin()}`))).url;
 }
+
+export interface ClaudeStatus {
+  installed: boolean;
+  signed_in: boolean;
+  used_today: number;
+  daily_limit: number;
+  /** How full the whole week is, by anyone's use. Null until Claude says so. */
+  week_percent: number | null;
+  week_limit: number;
+  limit: '' | 'day' | 'week' | 'session' | 'plan';
+  paused: boolean;
+}
+
+export async function fetchClaude(): Promise<ClaudeStatus> {
+  return read(await apiFetch('/v1/apps/claude'));
+}
+
+/** What Jarvis does with the Claude plan right now, in plain words. */
+export function claudeLine(status: ClaudeStatus): string {
+  const used = `${status.used_today} of ${status.daily_limit} questions today.`;
+  const week = status.week_percent === null ? ' Claude has not said yet how full your week is.' : ` Your week is ${status.week_percent}% used.`;
+  const why = {
+    day: ' That is all for today, so he uses the free brain until tomorrow.',
+    week: ` He stops at ${status.week_limit}% and leaves the rest to you.`,
+    session: ' You used Claude a lot in the last hours, so he uses the free brain for now.',
+    plan: ' Your Claude limit is reached, so he uses the free brain for now.',
+    '': status.paused ? ' Claude did not answer last time, so he uses the free brain for a few minutes.' : '',
+  }[status.limit];
+  return used + week + why;
+}

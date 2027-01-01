@@ -17,6 +17,12 @@ _NEEDS_THOUGHT = re.compile(
     r"are you sure|that(?:'?s| is) (?:wrong|not right))",
     re.I,
 )
+# The answer to these changes, so a brain that can look things up must answer.
+_NEEDS_INTERNET = re.compile(
+    r"\b(?:weather|rain(?:ing)?|snow(?:ing)?|umbrella|forecast|news|latest|newest|"
+    r"prices?|cost|score|match|opening hours|open now|search|google|look (?:it )?up)\b",
+    re.I,
+)
 _NUMBER = re.compile(r"\d[\d.,]*")
 _SUM = re.compile(r"\d\s*(?:[-+*/x×÷%^]|times|plus|minus|divided by)\s*\d", re.I)
 _MANY_WORDS = 30
@@ -31,3 +37,8 @@ def needs_thought(question: str) -> bool:
         or len(_NUMBER.findall(text)) >= 3
         or len(text.split()) >= _MANY_WORDS
     )
+
+
+def needs_internet(question: str) -> bool:
+    """Whether *question* is clearly about something that changes."""
+    return bool(_NEEDS_INTERNET.search(question))
