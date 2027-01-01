@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import imaplib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -338,6 +338,10 @@ def test_calendar_facts(client):
     assert "Monday 28 December, 14:00 to 15:00: Dentist" in facts
     assert "Tuesday 29 December, all day: Party" in facts
     assert "Over" not in facts
+    assert live.calendar_connected()
+    assert [e.title for e in live.calendar_today(NOW)] == ["Dentist"]
+    (party,) = live.calendar_today(NOW + timedelta(days=1))
+    assert party.title == "Party"
 
 
 @respx.mock
@@ -506,7 +510,14 @@ def test_calendar_with_one_pasted_link(client):
     assert _app(client, "calendar")["connected"]
     assert client.post("/v1/apps/calendar/test").json() == {"works": True}
 
-    lines = live.read_calendar_link(NOW.astimezone(ZoneInfo("Europe/Oslo")))
+    here = NOW.astimezone(ZoneInfo("Europe/Oslo"))
+    assert live.calendar_connected()
+    assert [e.title for e in live.calendar_today(here)] == [
+        "Dentist, with a very long name"
+    ]
+    birthday = live.calendar_today(here + timedelta(days=4))
+    assert [e.title for e in birthday] == ["Birthday"]
+    lines = live.read_calendar_link(here)
     assert lines == [
         "Monday 28 December, 15:00 to 16:00: Dentist, with a very long name "
         "at Main Street 1",
@@ -676,3 +687,17 @@ def test_garmin_topic(question, asks):
 def test_garmin_not_connected(client):
     assert "cannot see your Garmin" in live.missing_app(["How did I sleep?"])
     assert not live.missing_app(["What can I do to improve my sleep?"])
+
+
+@respx.mock
+def test_last_night_is_only_the_night_of_today(client):
+    garmin.forget_token()
+    respx.post(url__startswith=garmin._BASE).respond(text="token")
+    nights = respx.get(url__startswith=f"{garmin._BASE}/sleep-service").respond(
+        json=[{"calendarDate": "2026-12-28", "sleepTimeSeconds": 25200}]
+    )
+    morning = datetime(2026, 12, 28, 8, tzinfo=timezone.utc)
+    assert garmin.last_night("key", morning) == 25200
+    nights.respond(json=[{"calendarDate": "2026-12-27", "sleepTimeSeconds": 25200}])
+    assert garmin.last_night("key", morning) is None
+    garmin.forget_token()
