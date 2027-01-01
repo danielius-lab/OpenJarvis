@@ -1256,6 +1256,8 @@ _THINK_SECONDS = 20.0
 _SILENT_THINK_SECONDS = 2.5
 # The same once it is searching the internet.
 _LOOK_UP_SECONDS = 25.0
+# What he says meanwhile. Once is enough for one question.
+_WAIT_LINES = ("Let me think. ", "One moment. ")
 _NO_ANSWER = "Sorry, I could not get an answer just now. Please ask me again."
 
 
@@ -1368,7 +1370,13 @@ async def _handle_stream(
 
         async def claude(asked):
             """Claude's answer, or nothing when the free brain must take over."""
-            words = claude_plan.stream(asked, _local_now(app_config))
+            words = claude_plan.stream(
+                asked,
+                _local_now(app_config),
+                claude_plan.SPOKEN_START_SECONDS
+                if req.spoken
+                else claude_plan.START_SECONDS,
+            )
             answer = asyncio.ensure_future(anext(words))
             try:
                 if req.spoken:
@@ -1411,11 +1419,12 @@ async def _handle_stream(
                         actual_telemetry_engine = "claude"
                 if actual_telemetry_engine == "claude":
                     return
-            async with aclosing(groq_or_local(waited)) as words:
+            async with aclosing(groq_or_local()) as words:
                 async for word in words:
-                    yield word
+                    if not (waited and word in _WAIT_LINES):
+                        yield word
 
-        async def groq_or_local(said_wait=False):
+        async def groq_or_local():
             """Use Groq, or the local model when Groq does not answer."""
             nonlocal actual_telemetry_engine
             look_ups = None
@@ -1451,7 +1460,8 @@ async def _handle_stream(
                 if look_ups:
                     looking = asyncio.ensure_future(look_ups.started.wait())
                     waiting.add(looking)
-                if think and req.spoken and not said_wait:
+                said_wait = False
+                if think and req.spoken:
                     done, _ = await asyncio.wait(
                         waiting,
                         timeout=_SILENT_THINK_SECONDS,

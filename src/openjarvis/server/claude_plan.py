@@ -35,6 +35,7 @@ SESSION_LIMIT = 0.80  # The five-hour window.
 
 # How long he may take to begin and to finish, in seconds.
 START_SECONDS = 12.0
+SPOKEN_START_SECONDS = 6.0  # Silence feels much longer in a conversation.
 _TOTAL_SECONDS = 90.0
 _STATUS_SECONDS = 10.0
 # After a failure the free brain is used for a while, so that not every hard
@@ -322,8 +323,10 @@ async def _text(process: asyncio.subprocess.Process) -> AsyncIterator[str]:
     raise RuntimeError("Claude Code stopped before the answer was finished")
 
 
-async def stream(messages: Sequence[Message], now: datetime) -> AsyncIterator[str]:
-    """Answer with Claude.
+async def stream(
+    messages: Sequence[Message], now: datetime, start_seconds: float = START_SECONDS
+) -> AsyncIterator[str]:
+    """Answer with Claude, who must begin within *start_seconds*.
 
     Raises before the first word when he cannot, so that the free brain can
     answer instead, and :class:`HandOver` when he asks for that himself.
@@ -352,7 +355,7 @@ async def stream(messages: Sequence[Message], now: datetime) -> AsyncIterator[st
         process.stdin.close()
         words = _text(process)
         while True:
-            left = (_TOTAL_SECONDS if said else START_SECONDS) + begun
+            left = (_TOTAL_SECONDS if said else start_seconds) + begun
             try:
                 word = await asyncio.wait_for(anext(words), left - time.monotonic())
             except StopAsyncIteration:

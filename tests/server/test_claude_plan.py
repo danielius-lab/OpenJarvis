@@ -169,7 +169,7 @@ def test_groq_answers_when_claude_cannot(claude, script):
 
 
 def test_groq_answers_when_claude_is_slow(claude, monkeypatch):
-    monkeypatch.setattr(claude_plan, "START_SECONDS", 0.5)
+    monkeypatch.setattr(claude_plan, "SPOKEN_START_SECONDS", 0.5)
     monkeypatch.setattr(routes, "_SILENT_THINK_SECONDS", 0.1)
     started = time.monotonic()
     answer = claude("sleep 20", _word("late"), DONE, spoken=True)
