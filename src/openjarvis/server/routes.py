@@ -9,6 +9,7 @@ import threading
 import uuid
 import weakref
 from collections.abc import Iterator
+from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -1248,13 +1249,25 @@ async def _handle_stream_tools(
 
 # How long the online model may take to begin before the local one takes over.
 _ONLINE_START_SECONDS = 12.0
-# The same for a question that he thinks about first.
-_THINK_SECONDS = 20.0
-# How long he may think before he says so out loud.
-_SILENT_THINK_SECONDS = 2.5
+# How long it may stay silent before he says that he heard the user.
+_SILENT_THINK_SECONDS = 1.5
+# How long the local model may take to begin. It is slow on a small computer, and
+# without an end to it he would seem frozen.
+_LOCAL_START_SECONDS = 25.0
 # The same once it is searching the internet.
 _LOOK_UP_SECONDS = 25.0
 _NO_ANSWER = "Sorry, I could not get an answer just now. Please ask me again."
+
+
+def _used_up_reply(seconds: float) -> str:
+    """What to say when the free limit is the reason for no answer."""
+    when = "in a minute" if seconds <= 60 else f"in {seconds // 60 + 1:.0f} minutes"
+    if seconds > 1800:
+        when = "a bit later"
+    return (
+        "Sorry, my free online limit is used up for the moment. I heard what you "
+        f"said, so ask me again {when}."
+    )
 
 
 def _online_token_limit(req: ChatCompletionRequest, think: bool = False) -> int:
@@ -1263,7 +1276,7 @@ def _online_token_limit(req: ChatCompletionRequest, think: bool = False) -> int:
     Thoughts count as well, so a question that needs them gets more room.
     """
     if think:
-        return 2560 if req.spoken else 3584
+        return 1536 if req.spoken else 3584
     return min(req.max_tokens, 512 if req.spoken else 2048)
 
 
@@ -1291,6 +1304,7 @@ async def _handle_stream(
     from openjarvis.server.cloud_router import (
         continue_on_screen,
         get_provider,
+        groq_used_up_seconds,
         stream_cloud,
         stream_local,
     )
@@ -1343,7 +1357,26 @@ async def _handle_stream(
         "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
     )
 
+    remembered = False
+
+    def remember(answer: str) -> None:
+        """Keep what the user said, once, also when the answer went wrong."""
+        nonlocal remembered
+        if not remembered:
+            remembered = True
+            _record_completed_exchange(
+                memory_service, query_text, answer, bus=bus, source="server.chat.stream"
+            )
+
     async def generate():
+        try:
+            async with aclosing(answer_events()) as events:
+                async for event in events:
+                    yield event
+        finally:
+            remember("")
+
+    async def answer_events():
         started_at = time.time()
         full_content = ""
         # Start with the configured route, then correct it below if the
@@ -1394,14 +1427,13 @@ async def _handle_stream(
                 think=think,
             )
             answer = asyncio.ensure_future(anext(tokens))
-            start_seconds = _THINK_SECONDS if think else _ONLINE_START_SECONDS
             try:
                 waiting = {answer}
                 if look_ups:
                     looking = asyncio.ensure_future(look_ups.started.wait())
                     waiting.add(looking)
                 said_wait = False
-                if think and req.spoken:
+                if req.spoken:
                     done, _ = await asyncio.wait(
                         waiting,
                         timeout=_SILENT_THINK_SECONDS,
@@ -1409,10 +1441,10 @@ async def _handle_stream(
                     )
                     if not done:
                         said_wait = True
-                        yield "Let me think. "
+                        yield "Let me think. " if think else "One moment. "
                 await asyncio.wait(
                     waiting,
-                    timeout=start_seconds,
+                    timeout=_ONLINE_START_SECONDS,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if look_ups:
@@ -1456,13 +1488,21 @@ async def _handle_stream(
                     if late_facts:
                         known = _add_live_facts(messages, late_facts)
                 said_something = False
+                words = engine.stream(
+                    known,
+                    model=local_model,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                )
                 try:
-                    async for token in engine.stream(
-                        known,
-                        model=local_model,
-                        temperature=req.temperature,
-                        max_tokens=req.max_tokens,
-                    ):
+                    # Somebody who reads can see that he is busy; a voice is just
+                    # silent, so there the wait has an end.
+                    limit = _LOCAL_START_SECONDS if req.spoken else None
+                    while True:
+                        try:
+                            token = await asyncio.wait_for(anext(words), limit)
+                        except StopAsyncIteration:
+                            break
                         said_something = said_something or bool(token.strip())
                         yield token
                 except Exception:
@@ -1472,7 +1512,8 @@ async def _handle_stream(
                         "%s did not answer either", local_model, exc_info=True
                     )
                 if not said_something:
-                    yield _NO_ANSWER
+                    used_up = groq_used_up_seconds()
+                    yield _used_up_reply(used_up) if used_up else _NO_ANSWER
                 return
             yield first
             async for token in tokens:
@@ -1580,13 +1621,7 @@ async def _handle_stream(
             )
 
         if full_content:
-            _record_completed_exchange(
-                memory_service,
-                query_text,
-                full_content,
-                bus=bus,
-                source="server.chat.stream",
-            )
+            remember(full_content)
 
         # Send finish chunk with usage data if available
         import json as _json

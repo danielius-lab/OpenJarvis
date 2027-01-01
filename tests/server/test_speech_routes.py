@@ -480,14 +480,17 @@ def test_local_hearing_takes_over_when_groq_fails(client, monkeypatch):
     assert _transcribe(client, online="true") == "Hello world"
 
 
-def test_second_groq_model_hears_when_the_first_is_used_up(
-    client, mock_speech_backend, monkeypatch
+@pytest.mark.parametrize("too_slow", [False, True])
+def test_second_groq_model_hears_when_the_first_cannot(
+    client, mock_speech_backend, monkeypatch, too_slow
 ):
     import httpx
 
     def handler(request):
         if b"whisper-large-v3-turbo" in request.read():
             return httpx.Response(200, json={"text": "I was building an app"})
+        if too_slow:
+            raise httpx.ReadTimeout("slow")
         return httpx.Response(429)
 
     _groq(monkeypatch, handler)

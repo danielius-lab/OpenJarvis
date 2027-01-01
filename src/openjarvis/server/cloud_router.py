@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections.abc import AsyncIterator
 from typing import Any, Sequence
 
@@ -283,13 +284,62 @@ _GROQ_BACKUPS: dict[str, dict[str, Any]] = {
 }
 # For questions that need thought. The thoughts are asked for, and then ignored,
 # because a model that thinks in silence looks like one that does not answer.
+# Only the best one gets the time for it: after that a quick answer is worth more.
 _GROQ_THINKERS: dict[str, dict[str, Any]] = {
-    "qwen/qwen3.8-27b": {"reasoning_effort": "medium", "reasoning_format": "parsed"},
-    "openai/gpt-oss-120b": {"reasoning_effort": "medium", "include_reasoning": True},
-    "openai/gpt-oss-20b": {"reasoning_effort": "medium", "include_reasoning": True},
+    "qwen/qwen3.8-27b": {"reasoning_effort": "low", "reasoning_format": "parsed"},
 }
 # How long Groq may be silent before the next model is asked.
 _GROQ_SILENCE_SECONDS = 5.0
+# How long one model may take to its first word, thoughts not counted as words.
+_GROQ_FIRST_WORD_SECONDS = 3.0
+_GROQ_THINK_SECONDS = 4.0
+# A used up limit is often free again in a moment. Waiting this long for it is
+# still much quicker than the small local model.
+_GROQ_WORTH_WAITING_SECONDS = 8.0
+# Until when a model has nothing left, so that nobody asks it in vain.
+_groq_resting: dict[str, float] = {}
+
+
+def _rest(model: str, response: httpx.Response) -> None:
+    """Leave *model* alone for as long as Groq says."""
+    try:
+        seconds = float(response.headers.get("retry-after", ""))
+    except ValueError:
+        seconds = 5.0
+    _groq_resting[model] = time.monotonic() + min(max(seconds, 0.0), 3600.0)
+
+
+def _rest_left(model: str) -> float:
+    return _groq_resting.get(model, 0.0) - time.monotonic()
+
+
+def groq_used_up_seconds() -> float:
+    """How long until any model has something left; 0 when one has."""
+    return max(min(_rest_left(n) for n in (GROQ_MODEL[5:], *_GROQ_BACKUPS)), 0.0)
+
+
+async def _first_word_within(
+    tokens: AsyncIterator[str], seconds: float, calls: dict[int, Any] | None
+) -> AsyncIterator[str]:
+    """Pass on *tokens*; TimeoutError when neither a word nor a call comes in time."""
+    first = asyncio.ensure_future(anext(tokens))
+    try:
+        done, _ = await asyncio.wait({first}, timeout=seconds)
+        if not done and not calls:
+            raise TimeoutError("no word in time")
+        try:
+            yield await first
+        except StopAsyncIteration:
+            return
+        async for token in tokens:
+            yield token
+    finally:
+        if not first.done():
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+        await tokens.aclose()
+
+
 _MAX_LOOK_UPS = 2
 # The free limit is 8000 tokens a minute, with the answer and any search results.
 _MAX_HISTORY = 30
@@ -446,10 +496,10 @@ async def _stream_groq(
     """
     question = _recent(_to_openai_msgs(messages))
     history = list(question)
-    if think:
-        models = dict(_GROQ_THINKERS)
-    else:
-        models = {model: _GROQ_BACKUPS.get(model, _GROQ_OPTIONS), **_GROQ_BACKUPS}
+    quick = {model: _GROQ_BACKUPS.get(model, _GROQ_OPTIONS), **_GROQ_BACKUPS}
+    # A model can be in both, so these are pairs: first with thinking, then without.
+    thinkers = list(_GROQ_THINKERS.items()) if think else []
+    models = [*thinkers, *quick.items()]
 
     async def ask(
         asked: list[dict[str, Any]], calls: dict[int, dict[str, str]] | None
@@ -457,38 +507,57 @@ async def _stream_groq(
         """Let the first model that works answer or call tools."""
         problem: Exception = RuntimeError("Groq gave an empty answer")
         garbled = False
-        for name in list(models):
+        turns = list(models)
+        if all(_rest_left(name) > 0 for name, _ in turns):
+            name, options = min(quick.items(), key=lambda m: _rest_left(m[0]))
+            left = _rest_left(name)
+            if left > _GROQ_WORTH_WAITING_SECONDS:
+                raise RuntimeError("the free Groq limit is used up")
+            await asyncio.sleep(max(left, 0))
+            turns = [(name, options)]
+        for name, options in turns:
+            if _rest_left(name) > 0:
+                continue
+            thinking = (name, options) in thinkers
             wrote = False
-            extra = {**models[name], "messages": asked}
+            extra = {**options, "messages": asked}
             if calls is not None:
                 calls.clear()
                 extra["tools"] = look_ups.tools
             try:
-                async for token in _stream_openai(
-                    name,
-                    messages,
-                    temperature,
-                    max_tokens,
-                    base_url="https://api.groq.com/openai/v1",
-                    api_key_name="GROQ_API_KEY",
-                    extra=extra,
-                    tool_calls=calls,
-                    timeout=_GROQ_SILENCE_SECONDS,
+                async for token in _first_word_within(
+                    _stream_openai(
+                        name,
+                        messages,
+                        temperature,
+                        max_tokens,
+                        base_url="https://api.groq.com/openai/v1",
+                        api_key_name="GROQ_API_KEY",
+                        extra=extra,
+                        tool_calls=calls,
+                        timeout=_GROQ_SILENCE_SECONDS,
+                    ),
+                    _GROQ_THINK_SECONDS if thinking else _GROQ_FIRST_WORD_SECONDS,
+                    calls,
                 ):
                     wrote = True
                     yield token
                 if wrote or calls:
                     return
-            except (_ToolCallError, httpx.HTTPError) as exc:
-                status = getattr(getattr(exc, "response", None), "status_code", None)
+            except (_ToolCallError, httpx.HTTPError, TimeoutError) as exc:
+                response = getattr(exc, "response", None)
+                status = getattr(response, "status_code", None)
                 # A refused key is refused for every model.
                 if wrote or status == 401:
                     raise
                 if not garbled:
                     problem = exc  # A garbled call can still be answered below.
                 garbled = garbled or status == 400 or isinstance(exc, _ToolCallError)
-                if status == 429 and len(models) > 1:
-                    del models[name]  # Do not ask it again for this answer.
+                if status == 429:
+                    _rest(name, response)
+            # He had his time to think; do not spend it again for this answer.
+            if thinking and (name, options) in models:
+                models.remove((name, options))
             logger.warning("%s did not answer (%s)", name, type(problem).__name__)
         raise problem
 
@@ -755,18 +824,28 @@ async def transcribe_groq(
     if hint:
         data["prompt"] = hint
     async with httpx.AsyncClient(timeout=8) as client:
+        resp = problem = None
         for model in _GROQ_HEARING_MODELS:
-            resp = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={
-                    "Authorization": f"Bearer {_load_keys().get('GROQ_API_KEY', '')}"
-                },
-                data={**data, "model": model},
-                files={"file": (filename, audio)},
-            )
+            try:
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    headers={
+                        "Authorization": (
+                            f"Bearer {_load_keys().get('GROQ_API_KEY', '')}"
+                        )
+                    },
+                    data={**data, "model": model},
+                    files={"file": (filename, audio)},
+                )
+            except httpx.HTTPError as exc:
+                problem = exc  # Too slow or cut off: the other one may work.
+                logger.warning("%s could not hear: %s", model, type(exc).__name__)
+                continue
             if resp.is_success:
                 break
             logger.warning("%s could not hear: HTTP %s", model, resp.status_code)
+        if resp is None:
+            raise problem
         resp.raise_for_status()
     body = resp.json()
     segments = body.get("segments")

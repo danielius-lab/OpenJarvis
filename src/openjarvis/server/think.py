@@ -29,5 +29,6 @@ def needs_thought(question: str) -> bool:
         _NEEDS_THOUGHT.search(text)
         or _SUM.search(text)
         or len(_NUMBER.findall(text)) >= 3
-        or len(text.split()) >= _MANY_WORDS
+        # Somebody who tells a long story wants to be heard, not to wait.
+        or ("?" in text and len(text.split()) >= _MANY_WORDS)
     )
