@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Bell, CalendarDays, CloudSun, Copy, KeyRound, Mail, type LucideIcon } from 'lucide-react';
+import { Bell, CalendarDays, CloudSun, Copy, KeyRound, Mail, Watch, type LucideIcon } from 'lucide-react';
 import {
   connectApp,
   disconnectApp,
@@ -49,6 +49,14 @@ const CARDS: AppCard[] = [
     ],
   },
   {
+    id: 'garmin',
+    name: 'Garmin watch',
+    icon: Watch,
+    about: 'Your sleep, steps, heart rate and workouts.',
+    example: 'How did I sleep last night?',
+    fields: [{ name: 'token', label: 'Paste the key here', secret: true }],
+  },
+  {
     id: 'weather',
     name: 'Weather',
     icon: CloudSun,
@@ -95,6 +103,12 @@ function Steps({ id }: { id: AppId }) {
     steps = [
       <>Open <Link href="https://github.com/settings/tokens/new?scopes=notifications&description=Jarvis">New GitHub token</Link> and press <b>Generate token</b> at the bottom.</>,
       <>Copy it and paste it below.</>,
+    ];
+  } else if (id === 'garmin') {
+    steps = [
+      <>On your computer, open <Link href="https://connect.garmin.com/app/settings/personalApiToken">Garmin Personal API Key</Link> and log in.</>,
+      <>Press <b>Create Key</b>, accept the terms, choose <b>one year</b> and press <b>Create</b>.</>,
+      <>Garmin shows the key only once. Copy it and paste it below. Do not send it to anybody.</>,
     ];
   }
   if (!steps.length) return null;
@@ -230,11 +244,12 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
   const waiting = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   useEffect(() => () => clearInterval(waiting.current), []);
 
+  const looked = useRef(false);
   const check = async () => {
     setBusy('Checking...');
     try {
-      const problem = await tryApp(card.id);
-      setNote(problem ? { text: problem, good: false } : { text: `It works. Ask: "${card.example}"`, good: true });
+      const { problem, seen } = await tryApp(card.id);
+      setNote(problem ? { text: problem, good: false } : { text: `It works. ${seen ? `Newest: ${seen} ` : ''}Ask: "${card.example}"`, good: true });
     } catch (e) {
       setNote({ text: message(e), good: false });
     }
@@ -248,6 +263,7 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
       await connectApp(card.id, entered);
       setValues({});
       setOpen(false);
+      looked.current = true; // Checked just below.
       await reload();
       await check();
     } catch (e) {
@@ -298,6 +314,13 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
     setBusy('');
   };
 
+  // A saved Garmin key does not mean that data arrives, so look right away.
+  useEffect(() => {
+    if (card.id !== 'garmin' || !app.connected || looked.current) return;
+    looked.current = true;
+    void check();
+  });
+
   const complete = card.fields.every((f) => values[f.name]?.trim());
 
   return (
@@ -308,7 +331,7 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
           <div className="min-w-0">
             <div className="text-sm" style={{ color: 'var(--color-text)' }}>{card.name}</div>
             <div className="text-xs mt-0.5" style={{ color: app.connected ? 'var(--color-success)' : 'var(--color-text-tertiary)' }}>
-              {app.connected ? 'Connected' : card.about}
+              {app.connected ? (card.id === 'garmin' ? 'Key saved' : 'Connected') : card.about}
             </div>
           </div>
         </div>
@@ -402,8 +425,8 @@ export function ConnectedApps() {
   return (
     <Section title="Connected apps">
       <p className="text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
-        Connect only what you want. Jarvis can read these apps, not change them. With the online brain on, the emails or
-        events needed for an answer are sent to Groq.
+        Connect only what you want. Jarvis can read these apps, not change them. With the online brain on, the emails,
+        events or Garmin numbers needed for an answer are sent to Groq.
       </p>
       {!status && !error && <div className="text-xs py-3" style={{ color: 'var(--color-text-tertiary)' }}>Checking...</div>}
       {error && !status && (

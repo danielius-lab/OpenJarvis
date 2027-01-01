@@ -9,7 +9,7 @@ const LABELS: Record<Mode, string> = {
   idle: 'Tap to talk',
   listening: 'Listening... tap to end',
   thinking: 'Thinking...',
-  speaking: 'Speaking... tap to interrupt',
+  speaking: 'Speaking... tap to stop',
 };
 
 /** Outer ring: three arcs of glowing blocks. */
@@ -39,6 +39,8 @@ export function useJarvis(thinking: boolean) {
   const ttsState = useTtsStore((s) => s.state);
   const talkState = useTalkStore((s) => s.state);
   const live = useTalkStore((s) => s.live);
+  const called = useTalkStore((s) => s.called);
+  const muted = useTalkStore((s) => s.muted);
   const toggleTalk = useTalkStore((s) => s.toggle);
   const interrupt = useTalkStore((s) => s.interrupt);
 
@@ -49,7 +51,10 @@ export function useJarvis(thinking: boolean) {
   const busy = mode === 'speaking' || (mode === 'thinking' && live);
   return {
     mode,
-    label: mode === 'idle' && !toggleTalk ? 'Jarvis' : LABELS[mode],
+    label: mode === 'idle' && muted ? 'Muted... tap to unmute'
+      : mode === 'idle' && !toggleTalk ? 'Jarvis'
+      : mode === 'listening' && !called ? 'Say "Jarvis" to ask... tap to end'
+      : LABELS[mode],
     canTap: busy || (toggleTalk !== null && mode !== 'thinking'),
     tap: () => (busy ? interrupt?.() : toggleTalk?.()),
   };

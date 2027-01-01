@@ -9,6 +9,7 @@ import threading
 import uuid
 import weakref
 from collections.abc import Iterator
+from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -18,6 +19,13 @@ from fastapi.responses import StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.server.computer import (
+    COMPUTER_MISSING,
+    COMPUTER_RULES,
+    OFFLINE_REPLY,
+    ComputerRequest,
+    is_command,
+)
 from openjarvis.server.look_up import LOOK_UP_RULES, LookUps
 from openjarvis.server.model_capabilities import is_embed_only_model
 from openjarvis.server.models import (
@@ -32,6 +40,18 @@ from openjarvis.server.models import (
     ModelObject,
     StreamChoice,
     UsageInfo,
+)
+from openjarvis.server.reminders import OFFLINE_REPLY as NO_REMINDERS_REPLY
+from openjarvis.server.reminders import is_reminder, reminder_rules
+from openjarvis.server.screen import (
+    LOOK,
+    LOOK_RULES,
+    USE,
+    USE_RULES,
+    about_screen,
+    agreed_job,
+    screen_tools,
+    waits_for_yes,
 )
 from openjarvis.server.sse_keepalive import with_keepalive
 from openjarvis.server.think import needs_thought
@@ -90,7 +110,12 @@ _SPOKEN_STYLE = (
     "one only a few words long. Use plain "
     "words only: no lists, no formatting, no emoji. Always answer in English, "
     "because your voice only speaks English. Write units and symbols as words, "
-    "such as degrees Celsius, percent or kilometers per hour."
+    "such as degrees Celsius, percent or kilometers per hour. You hear the user "
+    "through speech recognition, which swaps words for others that sound alike, "
+    "such as a nap for an app. When a word does not fit, take the one that sounds "
+    "like it and fits what you talk about, and answer that without mentioning it. "
+    "Never ask them to clarify or repeat what they said: go with the likeliest "
+    "meaning."
 )
 
 
@@ -125,12 +150,12 @@ def _local_now(app_config) -> datetime:
     return datetime.now(zone)
 
 
-def _add_look_up_rules(messages: list[Message]) -> list[Message]:
-    """Tell the model that it can look things up."""
+def _add_rules(messages: list[Message], rules: str) -> list[Message]:
+    """Add *rules* to the end of the leading system message."""
     if messages and messages[0].role == Role.SYSTEM:
-        text = f"{messages[0].text}\n\n{LOOK_UP_RULES}"
+        text = f"{messages[0].text}\n\n{rules}"
         return [replace(messages[0], content=text), *messages[1:]]
-    return [Message(role=Role.SYSTEM, content=LOOK_UP_RULES), *messages]
+    return [Message(role=Role.SYSTEM, content=rules), *messages]
 
 
 _SMART_RULES = (
@@ -180,6 +205,7 @@ async def _live_app_facts(messages, app_config, online=False) -> tuple[str, str,
     questions = [m.content for m in messages if m.role == "user" and m.content]
     try:
         from openjarvis.connectors.live import (
+            can_answer,
             live_facts,
             missing_app,
             topics_for,
@@ -190,6 +216,9 @@ async def _live_app_facts(messages, app_config, online=False) -> tuple[str, str,
         if not topics:
             return "", "", False
         now = _local_now(app_config)
+        if online and topics == ["tasks"]:
+            if not await asyncio.to_thread(can_answer, questions):
+                return "", "", False  # He has a list of his own in his memory.
         if online and topics == ["weather"]:
             return await asyncio.to_thread(weather_facts, questions, now), "", False
         reply = await asyncio.to_thread(missing_app, questions)
@@ -340,6 +369,20 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         # The agent's tools cannot see the connected apps; the quick path can.
         asked = [m.content for m in request_body.messages if m.role == "user"]
         if await asyncio.to_thread(can_answer, [q for q in asked if q]):
+            use_server_agent = False
+        # Nor can they reach the user's computer.
+        elif (
+            request_body.computer
+            and asked
+            and (
+                is_command(asked[-1] or "")
+                or about_screen(asked[-1] or "")
+                or waits_for_yes()
+            )
+        ):
+            use_server_agent = False
+        # Nor can they set reminders.
+        elif model.startswith("groq/") and asked and is_reminder(asked[-1] or ""):
             use_server_agent = False
     local_model = getattr(request.app.state, "model", "") or ""
     if (
@@ -1206,13 +1249,25 @@ async def _handle_stream_tools(
 
 # How long the online model may take to begin before the local one takes over.
 _ONLINE_START_SECONDS = 12.0
-# The same for a question that he thinks about first.
-_THINK_SECONDS = 20.0
-# How long he may think before he says so out loud.
-_SILENT_THINK_SECONDS = 2.5
+# How long it may stay silent before he says that he heard the user.
+_SILENT_THINK_SECONDS = 1.5
+# How long the local model may take to begin. It is slow on a small computer, and
+# without an end to it he would seem frozen.
+_LOCAL_START_SECONDS = 25.0
 # The same once it is searching the internet.
 _LOOK_UP_SECONDS = 25.0
 _NO_ANSWER = "Sorry, I could not get an answer just now. Please ask me again."
+
+
+def _used_up_reply(seconds: float) -> str:
+    """What to say when the free limit is the reason for no answer."""
+    when = "in a minute" if seconds <= 60 else f"in {seconds // 60 + 1:.0f} minutes"
+    if seconds > 1800:
+        when = "a bit later"
+    return (
+        "Sorry, my free online limit is used up for the moment. I heard what you "
+        f"said, so ask me again {when}."
+    )
 
 
 def _online_token_limit(req: ChatCompletionRequest, think: bool = False) -> int:
@@ -1221,7 +1276,7 @@ def _online_token_limit(req: ChatCompletionRequest, think: bool = False) -> int:
     Thoughts count as well, so a question that needs them gets more room.
     """
     if think:
-        return 2560 if req.spoken else 3584
+        return 1536 if req.spoken else 3584
     return min(req.max_tokens, 512 if req.spoken else 2048)
 
 
@@ -1247,7 +1302,9 @@ async def _handle_stream(
     import time
 
     from openjarvis.server.cloud_router import (
+        continue_on_screen,
         get_provider,
+        groq_used_up_seconds,
         stream_cloud,
         stream_local,
     )
@@ -1265,7 +1322,22 @@ async def _handle_stream(
     # so broken MultiEngine state can never misdirect requests.
     use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
     use_groq = use_cloud and get_provider(model) == "groq"
-    if not fixed_reply:
+    questions = [m.content for m in req.messages if m.role == "user" and m.content]
+    command = bool(questions) and (
+        is_command(questions[-1]) or about_screen(questions[-1])
+    )
+    # Something on the screen may be waiting for a yes, or for any other answer.
+    job = agreed_job(questions[-1]) if req.computer and questions else None
+    if not use_groq:
+        job = None
+    reminder = bool(questions) and is_reminder(questions[-1])
+    if job:
+        pass  # Nothing to read or look up: he only goes on.
+    elif use_groq and req.computer and command:
+        look_ups_allowed = True  # "Open my email" is not a question about it.
+    elif use_groq and reminder and not fixed_reply:
+        look_ups_allowed = True  # Nor is "remind me to check my email".
+    elif not fixed_reply:
         facts, fixed_reply, private = await _live_app_facts(
             req.messages, app_config, online=use_groq
         )
@@ -1285,7 +1357,26 @@ async def _handle_stream(
         "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
     )
 
+    remembered = False
+
+    def remember(answer: str) -> None:
+        """Keep what the user said, once, also when the answer went wrong."""
+        nonlocal remembered
+        if not remembered:
+            remembered = True
+            _record_completed_exchange(
+                memory_service, query_text, answer, bus=bus, source="server.chat.stream"
+            )
+
     async def generate():
+        try:
+            async with aclosing(answer_events()) as events:
+                async for event in events:
+                    yield event
+        finally:
+            remember("")
+
+    async def answer_events():
         started_at = time.time()
         full_content = ""
         # Start with the configured route, then correct it below if the
@@ -1309,11 +1400,24 @@ async def _handle_stream(
         async def groq_or_local():
             """Use Groq, or the local model when Groq does not answer."""
             nonlocal actual_telemetry_engine
-            look_ups = LookUps(_local_now(app_config)) if look_ups_allowed else None
+            look_ups = None
+            if look_ups_allowed:
+                now = _local_now(app_config)
+                look_ups = LookUps(now, computer=req.computer, asked=query_text)
             think = needs_thought(query_text)
             asked = _add_smart_rules(messages, think)
             if look_ups:
-                asked = _add_look_up_rules(asked)
+                asked = _add_rules(asked, LOOK_UP_RULES)
+                if req.computer:
+                    asked = _add_rules(asked, COMPUTER_RULES)
+                    tools = [t["function"]["name"] for t in screen_tools(query_text)]
+                    if LOOK in tools:
+                        asked = _add_rules(asked, LOOK_RULES)
+                    if USE in tools:
+                        asked = _add_rules(asked, USE_RULES)
+                asked = _add_rules(asked, reminder_rules(now))
+            if command and not req.computer:
+                asked = _add_rules(asked, COMPUTER_MISSING)
             tokens = stream_cloud(
                 model,
                 asked,
@@ -1323,14 +1427,13 @@ async def _handle_stream(
                 think=think,
             )
             answer = asyncio.ensure_future(anext(tokens))
-            start_seconds = _THINK_SECONDS if think else _ONLINE_START_SECONDS
             try:
                 waiting = {answer}
                 if look_ups:
                     looking = asyncio.ensure_future(look_ups.started.wait())
                     waiting.add(looking)
                 said_wait = False
-                if think and req.spoken:
+                if req.spoken:
                     done, _ = await asyncio.wait(
                         waiting,
                         timeout=_SILENT_THINK_SECONDS,
@@ -1338,10 +1441,10 @@ async def _handle_stream(
                     )
                     if not done:
                         said_wait = True
-                        yield "Let me think. "
+                        yield "Let me think. " if think else "One moment. "
                 await asyncio.wait(
                     waiting,
-                    timeout=start_seconds,
+                    timeout=_ONLINE_START_SECONDS,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if look_ups:
@@ -1362,6 +1465,15 @@ async def _handle_stream(
                     local_model,
                 )
                 actual_telemetry_engine = "ollama"
+                if command and req.computer:
+                    yield OFFLINE_REPLY
+                    return
+                if look_ups and look_ups.reminded:
+                    yield " ".join(look_ups.reminded)
+                    return
+                if reminder:
+                    yield NO_REMINDERS_REPLY
+                    return
                 known = messages
                 if look_ups and look_ups.found:
                     known = _add_live_facts(messages, "\n\n".join(look_ups.found))
@@ -1376,13 +1488,21 @@ async def _handle_stream(
                     if late_facts:
                         known = _add_live_facts(messages, late_facts)
                 said_something = False
+                words = engine.stream(
+                    known,
+                    model=local_model,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                )
                 try:
-                    async for token in engine.stream(
-                        known,
-                        model=local_model,
-                        temperature=req.temperature,
-                        max_tokens=req.max_tokens,
-                    ):
+                    # Somebody who reads can see that he is busy; a voice is just
+                    # silent, so there the wait has an end.
+                    limit = _LOCAL_START_SECONDS if req.spoken else None
+                    while True:
+                        try:
+                            token = await asyncio.wait_for(anext(words), limit)
+                        except StopAsyncIteration:
+                            break
                         said_something = said_something or bool(token.strip())
                         yield token
                 except Exception:
@@ -1392,7 +1512,8 @@ async def _handle_stream(
                         "%s did not answer either", local_model, exc_info=True
                     )
                 if not said_something:
-                    yield _NO_ANSWER
+                    used_up = groq_used_up_seconds()
+                    yield _used_up_reply(used_up) if used_up else _NO_ANSWER
                 return
             yield first
             async for token in tokens:
@@ -1407,6 +1528,8 @@ async def _handle_stream(
             # is_cloud attribute.
             if fixed_reply:
                 token_iter = ready_reply()
+            elif job:
+                token_iter = continue_on_screen(job)
             elif use_groq:
                 token_iter = groq_or_local()
             elif use_cloud:
@@ -1443,6 +1566,9 @@ async def _handle_stream(
                         max_tokens=req.max_tokens,
                     )
             async for token in token_iter:
+                if isinstance(token, ComputerRequest):
+                    yield token.event()
+                    continue
                 full_content += token
                 chunk = ChatCompletionChunk(
                     id=chunk_id,
@@ -1495,13 +1621,7 @@ async def _handle_stream(
             )
 
         if full_content:
-            _record_completed_exchange(
-                memory_service,
-                query_text,
-                full_content,
-                bus=bus,
-                source="server.chat.stream",
-            )
+            remember(full_content)
 
         # Send finish chunk with usage data if available
         import json as _json

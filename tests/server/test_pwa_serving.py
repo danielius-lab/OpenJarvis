@@ -104,3 +104,13 @@ class TestPWAServing:
         assert resp.status_code == 200
         # Should get index.html, not the passwd file
         assert "SPA" in resp.text
+
+
+def test_browser_keeps_built_files_but_not_the_page(client_with_static):
+    asset = client_with_static.get("/assets/app.js")
+    assert "immutable" in asset.headers["cache-control"]
+    assert "no-store" in client_with_static.get("/").headers["cache-control"]
+    # Missing while an update is being built: must not be remembered.
+    missing = client_with_static.get("/assets/gone.js")
+    assert missing.status_code == 404
+    assert "immutable" not in missing.headers.get("cache-control", "")

@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 _QUIET_SECONDS = 20.0
 _MAX_BATCH = 10
 _MAX_BATCH_CHARS = 6000
+_MAX_SAID_CHARS = 4000  # two minutes of talking is about 2000
 _MAX_WAITING = 200
 _RETRY_SECONDS = 60.0
 _MAX_RETRY_SECONDS = 1800.0
@@ -317,7 +318,7 @@ class MemoryPalace(MemoryService):
         # A question from Jarvis belongs to what the user says next.
         question, asked_at = self._question_before
         asked = question if now - asked_at < 300 else ""
-        said = Said(text.strip()[:2000], asked, now, day)
+        said = Said(text.strip()[:_MAX_SAID_CHARS], asked, now, day)
         self._question_before = (_closing_question(answer), now)
         if (
             not worth_reading(said)

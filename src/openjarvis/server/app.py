@@ -9,6 +9,7 @@ import threading
 import time
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -22,11 +23,15 @@ from openjarvis.server.analytics_routes import (
 from openjarvis.server.api_routes import include_all_routes
 from openjarvis.server.apps_router import apps_router
 from openjarvis.server.comparison import comparison_router
+from openjarvis.server.computer import computer_router
 from openjarvis.server.connectors_router import create_connectors_router
 from openjarvis.server.dashboard import dashboard_router
 from openjarvis.server.digest_routes import create_digest_router
+from openjarvis.server.greeting import greeting_router
 from openjarvis.server.palace_routes import palace_router
+from openjarvis.server.phone import phone_router
 from openjarvis.server.power import UseMiddleware, power_router
+from openjarvis.server.reminders import reminders_router
 from openjarvis.server.research_router import router as research_router
 from openjarvis.server.routes import router
 from openjarvis.server.update_status import update_router
@@ -141,23 +146,18 @@ _NO_CACHE_HEADERS = {
 }
 
 
-class _NoCacheStaticFiles(StaticFiles):
-    """StaticFiles subclass that adds no-cache headers to every response."""
+class _AssetFiles(StaticFiles):
+    """The built page's scripts and styles, kept by the browser.
 
-    async def __call__(self, scope, receive, send):
-        async def _send_with_headers(message):
-            if message["type"] == "http.response.start":
-                extra = [(k.encode(), v.encode()) for k, v in _NO_CACHE_HEADERS.items()]
-                # Remove etag and last-modified
-                existing = [
-                    (k, v)
-                    for k, v in message.get("headers", [])
-                    if k.lower() not in (b"etag", b"last-modified")
-                ]
-                message = {**message, "headers": existing + extra}
-            await send(message)
+    Their names change with their content, so a kept copy is never outdated and
+    opening Jarvis does not download them all again.
+    """
 
-        await super().__call__(scope, receive, _send_with_headers)
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 206, 304):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
 
 def create_app(
@@ -485,6 +485,10 @@ def create_app(
     app.include_router(apps_router)
     app.include_router(update_router)
     app.include_router(power_router)
+    app.include_router(phone_router)
+    app.include_router(computer_router)
+    app.include_router(reminders_router)
+    app.include_router(greeting_router)
     app.include_router(palace_router)
     app.include_router(create_digest_router())
     app.include_router(upload_router)
@@ -557,7 +561,7 @@ def create_app(
         if assets_dir.is_dir():
             app.mount(
                 "/assets",
-                _NoCacheStaticFiles(directory=assets_dir),
+                GZipMiddleware(_AssetFiles(directory=assets_dir)),
                 name="static-assets",
             )
 

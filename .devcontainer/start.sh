@@ -14,9 +14,9 @@ cd "$(dirname "$0")/.."
 
 wait_for() {
     local url="$1" name="$2" log="$3"
-    for _ in $(seq 1 90); do
+    for _ in $(seq 1 450); do
         curl -fsS -o /dev/null "$url" 2>/dev/null && return 0
-        sleep 1
+        sleep 0.2
     done
     echo "$name did not start. Last log lines from $log:" >&2
     tail -n 30 "$log" >&2

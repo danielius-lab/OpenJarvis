@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { Send, Square, Search, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
+import { computerReady, doOnComputer, phaseFor } from '../../lib/computer';
 import { streamChat, streamResearch } from '../../lib/sse';
 import { fetchSavings } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
@@ -13,8 +14,8 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
-import { isWakeLine, WAKE_REPLY } from '../../lib/wake-line';
-import { useTalkStore } from '../../lib/talk';
+import { CALL_REPLY, isForJarvis, isHush, isJustCalled, isWakeLine, WAKE_REPLY } from '../../lib/wake-line';
+import { rememberMuted, useTalkStore } from '../../lib/talk';
 import { useTtsStore } from '../../lib/tts';
 import type {
   ChatMessage,
@@ -82,6 +83,16 @@ function useResearchCorpusSync(enabled: boolean): {
 
   return state;
 }
+
+/**
+ * After calling him, this long to start talking without his name. Short, or he
+ * answers the voices of other people in the room.
+ */
+const CALLED_MS = 15_000;
+const CALLED_SILENCE_MS = 8_000;
+const HEARING_FAILED = 'Sorry, my hearing just failed. Please tap me and say that again.';
+/** Do not keep the microphone on forever when nobody needs him. */
+const UNUSED_MS = 10 * 60_000;
 
 /** `voiceOnly`: runs a spoken conversation; answers are always read aloud. */
 export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
@@ -255,6 +266,8 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
     try {
       if (!deepResearch && isWakeLine(content)) {
         accumulatedContent = WAKE_REPLY;
+      } else if (!deepResearch && spoken && isJustCalled(content)) {
+        accumulatedContent = CALL_REPLY;
       } else if (deepResearch) {
         for await (const ev of streamResearch(
           content,
@@ -381,12 +394,15 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools && spoken === '', spoken: spoken !== '' },
+        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, use_tools: useTools && spoken === '', spoken: spoken !== '', computer: computerReady() },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
 
-        if (eventName === 'agent_turn_start') {
+        if (eventName === 'computer') {
+          setStreamState({ phase: phaseFor(sseEvent.data) });
+          void doOnComputer(sseEvent.data);
+        } else if (eventName === 'agent_turn_start') {
           setStreamState({ phase: 'Agent thinking...' });
         } else if (eventName === 'inference_start') {
           setStreamState({ phase: 'Generating...' });
@@ -568,24 +584,53 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
   const ttsState = useTtsStore((s) => s.state);
   const setLive = (on: boolean) => useTalkStore.setState({ live: on });
 
+  // When somebody last tapped, clapped or said his name.
+  const calledAtRef = useRef(-Infinity);
+  /** Whether the next words are for him even without his name. */
+  const invitedRef = useRef(false);
+  const call = useCallback(() => {
+    calledAtRef.current = performance.now();
+    invitedRef.current = true;
+  }, []);
+
   const listen = useCallback(async () => {
+    const quietFor = performance.now() - calledAtRef.current;
+    if (quietFor >= UNUSED_MS) {
+      setLive(false);
+      toast('Jarvis stopped listening. Tap to talk again.');
+      return;
+    }
+    const called = invitedRef.current && quietFor < CALLED_MS;
+    useTalkStore.setState({ called });
     const started = await startRecording((verdict) => {
       if (verdict === 'silent') {
-        cancelRecording();
-        setLive(false);
-        toast('Jarvis stopped listening. Tap to talk again.');
+        invitedRef.current = false;
+        cancelRecording(); // The loop below goes on waiting for his name.
         return;
       }
       stopRecording()
-        .then((text) => {
-          // Nothing understood: the loop below simply listens again.
-          if (text.trim() && useTalkStore.getState().live) void sendRef.current(text.trim());
+        .then((heard) => {
+          const text = heard.trim();
+          // Nothing for him: the loop below simply listens again.
+          if (!text || !useTalkStore.getState().live) return;
+          if (!called && !isForJarvis(text)) return;
+          if (isHush(text)) {
+            muteRef.current(true);
+            return;
+          }
+          call();
+          invitedRef.current = isJustCalled(text) || isWakeLine(text);
+          void sendRef.current(text);
         })
-        .catch(() => setLive(false)); // The message is shown by useSpeech.
-    });
+        .catch(() => {
+          // Shown by useSpeech too, but nobody reads the screen while talking.
+          setLive(false);
+          void useTtsStore.getState().speak(generateId(), HEARING_FAILED);
+        });
+    }, called ? CALLED_SILENCE_MS : undefined);
     if (!started) setLive(false);
     else if (!useTalkStore.getState().live) cancelRecording();
-  }, [startRecording, stopRecording, cancelRecording]);
+  }, [startRecording, stopRecording, cancelRecording, call]);
 
   // The conversation loop: whenever nobody is busy, it is the person's turn.
   // The short delay keeps the end of his voice out of the microphone.
@@ -595,15 +640,30 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
     return () => clearTimeout(timer);
   }, [live, speechState, ttsState, streamState.isStreaming, listen]);
 
-  // A typed message takes the turn: do not record while he answers it.
+  // A typed message or a clap takes the turn: do not record while he answers.
   useEffect(() => {
-    if (streamState.isStreaming && speechState === 'recording') cancelRecording();
-  }, [streamState.isStreaming, speechState, cancelRecording]);
+    const answering = streamState.isStreaming || ttsState !== 'idle';
+    if (answering && speechState === 'recording') cancelRecording();
+  }, [streamState.isStreaming, ttsState, speechState, cancelRecording]);
 
+  // Stopping him is no invitation: he waits for his name again.
   const interrupt = useCallback(() => {
+    invitedRef.current = false;
     useTtsStore.getState().stop();
     if (abortRef.current) stopStreaming();
   }, [stopStreaming]);
+
+  const setMuted = useCallback((on: boolean) => {
+    rememberMuted(on);
+    if (!on) return;
+    setLive(false);
+    interrupt();
+    if (speechState === 'recording') cancelRecording();
+  }, [interrupt, speechState, cancelRecording]);
+  const muteRef = useRef(setMuted);
+  useEffect(() => {
+    muteRef.current = setMuted;
+  }, [setMuted]);
 
   /** Start a live conversation, or end it. */
   const handleMicClick = useCallback(() => {
@@ -613,19 +673,23 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
       return;
     }
     if (!speechEnabled) updateSettings({ speechEnabled: true });
+    rememberMuted(false);
     interrupt();
+    call();
     setLive(true);
-  }, [live, speechState, speechEnabled, updateSettings, cancelRecording, interrupt]);
+  }, [live, speechState, speechEnabled, updateSettings, cancelRecording, interrupt, call]);
 
   useEffect(() => {
     useTalkStore.setState({
       state: speechState,
       toggle: micDisabled ? null : handleMicClick,
       interrupt,
+      call,
+      setMuted,
     });
-  }, [speechState, micDisabled, handleMicClick, interrupt]);
+  }, [speechState, micDisabled, handleMicClick, interrupt, call, setMuted]);
   useEffect(() => () => useTalkStore.setState({
-    state: 'idle', live: false, toggle: null, interrupt: null,
+    state: 'idle', live: false, called: false, toggle: null, interrupt: null, call: null, setMuted: null,
   }), []);
   // Leaving a spoken conversation silences him.
   useEffect(() => () => {

@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from openjarvis.connectors import live, oauth
+from openjarvis.connectors import garmin, live, oauth
 from openjarvis.server.cloud_router import has_groq_key
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,7 @@ def _status(request: Request, origin: str) -> list[Dict[str, Any]]:
         },
         {"id": "calendar", "connected": bool(live.calendar_link())},
         {"id": "gmail", "connected": live.gmail_imap().is_connected()},
+        {"id": "garmin", "connected": bool(live.garmin_key())},
         {"id": "github", "connected": live.github().is_connected()},
         {"id": "weather", "connected": live.weather_place() is not None},
     ]
@@ -116,6 +117,8 @@ def _connect(app_id: str, body: ConnectApp) -> None:
         live.gmail_imap().connect_with_credentials(body.email, password)
     elif app_id == "github":
         live.github().set_token(body.token)
+    elif app_id == "garmin":
+        live.save_garmin_key(body.token)
     elif app_id == "weather":
         live.save_weather_place(body.location)
     else:
@@ -177,6 +180,12 @@ async def try_app(app_id: str):
             raise ValueError(" ".join(problems))
 
     try:
+        if app_id == "garmin":
+            key = live.garmin_key()
+            return {
+                "works": True,
+                "seen": await asyncio.to_thread(garmin.newest, key, now),
+            }
         if app_id == "google":
             await asyncio.to_thread(google)
         elif app_id in readers:
@@ -213,6 +222,9 @@ def disconnect_app(app_id: str):
         live.gmail_imap().disconnect()
     elif app_id == "github":
         live.github().disconnect()
+    elif app_id == "garmin":
+        oauth.delete_tokens(live.saved_file("garmin"))
+        garmin.forget_token()
     elif app_id == "weather":
         oauth.delete_tokens(live.saved_file("weather_place"))
     else:

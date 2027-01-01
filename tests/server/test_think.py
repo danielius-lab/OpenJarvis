@@ -39,6 +39,8 @@ def test_hard_questions_need_thought(question):
         "What's the capital of France?",
         "Tell me a joke",
         "Who won the match on 28 December 2026?",
+        "Jarvis, I wake up at seven, then I drink water and run, then I shower and "
+        "eat breakfast, then I go to school until three, and in the evening I read.",
     ],
 )
 def test_simple_questions_do_not(question):
@@ -50,10 +52,10 @@ def test_hard_question_goes_to_the_thinkers(groq):  # noqa: F811
     answer = groq([429, thoughts + _chunk(content="Buy used.")], text="Should I wait?")
     assert answer == "Buy used."
     assert [(r["model"], r["reasoning_effort"]) for r in groq.sent] == [
-        ("qwen/qwen3.8-27b", "medium"),
-        ("openai/gpt-oss-120b", "medium"),
+        ("qwen/qwen3.8-27b", "low"),
+        ("openai/gpt-oss-120b", "low"),
     ]
-    assert groq.sent[0]["max_tokens"] == 2560
+    assert groq.sent[0]["max_tokens"] == 1536
     system = groq.sent[0]["messages"][0]["content"]
     assert routes._SPOKEN_LENGTH_FULL in system
     assert routes._SMART_RULES in system and LOOK_UP_RULES in system
@@ -70,6 +72,57 @@ def test_simple_question_stays_quick(groq):  # noqa: F811
     assert (sent["model"], sent["reasoning_effort"]) == ("openai/gpt-oss-120b", "low")
     assert sent["max_tokens"] == 512
     assert routes._SPOKEN_LENGTH in sent["messages"][0]["content"]
+
+
+def test_too_much_thinking_is_cut_short(groq, monkeypatch):  # noqa: F811
+    real = cloud_router._stream_openai
+
+    async def endless(model, *args, extra, **kwargs):
+        if extra.get("reasoning_format"):
+            await asyncio.sleep(30)
+        async for token in real(model, *args, extra=extra, **kwargs):
+            yield token
+
+    monkeypatch.setattr(cloud_router, "_stream_openai", endless)
+    monkeypatch.setattr(cloud_router, "_GROQ_THINK_SECONDS", 0.05)
+    assert groq([_chunk(content="Buy used.")], text="Should I wait?") == "Buy used."
+    assert groq.sent[0]["model"] == "openai/gpt-oss-120b"
+
+
+def test_used_up_model_is_not_asked_again(groq):  # noqa: F811
+    assert groq([429, _chunk(content="Hi.")], text="Hello") == "Hi."
+    groq.sent.clear()
+    assert groq([_chunk(content="Hi.")], text="Hello") == "Hi."
+    assert [r["model"] for r in groq.sent] == ["qwen/qwen3.8-27b"]
+
+
+def test_short_wait_for_the_limit_beats_the_local_model(groq):  # noqa: F811
+    now = cloud_router.time.monotonic()
+    for name in ("openai/gpt-oss-120b", *cloud_router._GROQ_BACKUPS):
+        cloud_router._groq_resting[name] = now + 0.2
+    assert groq([_chunk(content="Hi.")], text="Hello") == "Hi."
+    assert groq.engine.asked is None
+
+
+def test_he_never_stays_silent(groq, monkeypatch):  # noqa: F811
+    """Both brains are out: he says so, and what was said is still remembered."""
+
+    async def stuck(messages, **kwargs):
+        await asyncio.sleep(30)
+        yield "too late"
+
+    told = []
+    monkeypatch.setattr(
+        routes, "_record_completed_exchange", lambda _, user, *a, **k: told.append(user)
+    )
+    monkeypatch.setattr(groq.engine, "stream", stuck)
+    monkeypatch.setattr(routes, "_LOCAL_START_SECONDS", 0.05)
+    now = cloud_router.time.monotonic()
+    for name in ("openai/gpt-oss-120b", *cloud_router._GROQ_BACKUPS):
+        cloud_router._groq_resting[name] = now + 50
+    answer = groq([], text="I wake up at seven every day")
+    assert answer == routes._used_up_reply(50)
+    assert told == ["I wake up at seven every day"]
 
 
 @pytest.mark.parametrize("spoken", [True, False])

@@ -2,8 +2,12 @@
 
 import importlib.machinery
 import importlib.util
+import json
 import random
+import threading
+from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -107,8 +111,11 @@ def test_second_start(clap, tmp_path, monkeypatch, kept, arguments, did):
 class Page:
     """Stands in for the browser: stopped until his codespace was started."""
 
-    def __init__(self, tries_needed):
+    def __init__(self, tries_needed, shows_it_is_up=True):
         self.tries_needed = tries_needed
+        self.shows_it_is_up = shows_it_is_up
+        self.up = False
+        self.started = self.closed = 0
         self.windows = []
         self.opened = 0
 
@@ -132,23 +139,47 @@ class Page:
     def wake_page(self):
         return "https://my-space.github.dev"
 
+    def reply(self):
+        return (302, "") if self.up else (404, "")
+
+    def start_codespace(self):
+        self.started += 1
+        self.up = self.shows_it_is_up
+
+    def close_codespace(self):
+        self.closed += 1
+
 
 @pytest.mark.parametrize(
-    ("tries_needed", "woken", "windows"),
-    [(0, 0, ["jarvis"]), (3, 1, ["jarvis"]), (99, 1, [])],
+    ("tries_needed", "shows_it_is_up", "started", "windows"),
+    [
+        (0, True, 0, ["jarvis"]),
+        (1, True, 1, ["jarvis"]),
+        (3, True, 1, ["jarvis"]),
+        (3, False, 1, ["jarvis"]),
+        (10**9, True, 1, []),
+    ],
 )
 def test_one_clap_starts_a_stopped_jarvis(
-    clap, tmp_path, monkeypatch, tries_needed, woken, windows
+    clap, tmp_path, monkeypatch, tries_needed, shows_it_is_up, started, windows
 ):
-    started = []
-    monkeypatch.setattr(clap.os, "startfile", started.append, raising=False)
-    monkeypatch.setattr(clap.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(clap.Helper, "WAKE_PAUSE", 0)
-    page = Page(tries_needed)
+    clock = [0.0]
+
+    def wait(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(clap.time, "sleep", wait)
+    monkeypatch.setattr(clap.time, "monotonic", lambda: clock[0])
+    page = Page(tries_needed, shows_it_is_up)
     helper = clap.Helper(clap.Settings(tmp_path / "none.json"), page)
+    monkeypatch.setattr(helper.clapped_again, "wait", wait)
     helper._open_jarvis()
-    assert len(started) == woken
+    assert page.started == started
     assert page.windows == windows
+    assert page.closed == (1 if started and windows else 0)
+    # Once he is up, it opens him within seconds.
+    if tries_needed == 1 and shows_it_is_up:
+        assert clock[0] < 5
 
 
 class Microphone:
@@ -191,3 +222,89 @@ def test_a_clap_while_he_is_starting_is_answered(clap, tmp_path):
     helper._open_jarvis()
     assert helper.clapped_again.is_set()
     assert helper.messages.get() == ("I am still opening Jarvis.", True)
+
+
+APPS = ["Spotify", "Uninstall Spotify", "Google Chrome", "Discord", "Counter-Strike 2"]
+
+
+@pytest.mark.parametrize(
+    ("wanted", "found"),
+    [
+        ("spotify", "Spotify"),
+        ("the Chrome app", "Google Chrome"),
+        ("counter strike", "Counter-Strike 2"),
+        ("Diskord", "Discord"),
+        ("Photoshop", None),
+        ("", None),
+    ],
+)
+def test_finds_the_app_that_is_meant(clap, wanted, found):
+    assert clap.best_match(wanted, APPS, guess=True) == found
+    if wanted == "Diskord":
+        assert clap.best_match(wanted, APPS) is None
+
+
+class PretendComputer:
+    def __init__(self, control=True):
+        self.did = []
+        self.helper = SimpleNamespace(settings=SimpleNamespace(control=control))
+
+    def do(self, action, value):
+        self.did.append((action, value))
+        return {"ok": True, "text": "Fine."}
+
+
+def test_only_the_jarvis_page_may_ask(clap):
+    page = "https://my-space-8000.app.github.dev"
+    computer = PretendComputer()
+    server = clap.serve_computer(computer, page, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    here = f"127.0.0.1:{server.server_port}"
+
+    def ask(origin=page, host=here, body='{"action": "volume", "value": "20"}'):
+        door = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        headers = {"Host": host, **({"Origin": origin} if origin else {})}
+        door.request("POST", "/", body, headers)
+        answer = door.getresponse()
+        return answer.status, json.loads(answer.read())
+
+    try:
+        assert ask(origin="https://evil.com") == (403, {})
+        assert ask(origin=None) == (403, {})
+        assert ask(host=f"evil.com:{server.server_port}") == (403, {})
+        assert ask(body="[]") == ask(body="{") == (400, {})
+        assert computer.did == []
+        assert ask() == (200, {"ok": True, "text": "Fine."})
+        assert computer.did == [("volume", "20")]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sees_and_clicks_nothing_during_a_game(clap):
+    computer = object.__new__(clap.Computer)
+    computer.helper = SimpleNamespace(
+        settings=SimpleNamespace(control=True), playing=True
+    )
+    for action in ("look", "read_controls", "click"):
+        answer = computer.do(action, "")
+        assert answer["stop"] and not answer["ok"]
+
+
+def test_stops_when_the_user_moves_the_mouse(clap, monkeypatch):
+    computer = object.__new__(clap.Computer)
+    place = [(100, 100)]
+    monkeypatch.setattr(computer, "_mouse_now", lambda: place[0])
+    computer._check_mouse(start=True)
+    place[0] = (110, 105)  # Somebody touched the table.
+    computer._check_mouse()
+    place[0] = (400, 100)
+    with pytest.raises(clap.Stopped):
+        computer._check_mouse()
+
+
+def test_a_password_is_never_told(clap):
+    box = (0, 0, 9, 9)
+    shown = clap.Control("field", "Code", "1234", box, password=True).shown(1)
+    assert shown == {"n": 1, "kind": "field", "name": "Code"}
+    assert clap.Control("field", "City", "Rome", box).shown(2)["value"] == "Rome"

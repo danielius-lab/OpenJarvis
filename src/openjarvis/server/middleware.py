@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+# Where the clap helper listens on the user's own computer.
+HELPER_ADDRESS = "http://127.0.0.1:47615"
+
 __all__ = ["SECURITY_HEADERS", "create_security_middleware"]
 
 
@@ -51,10 +54,11 @@ def create_security_middleware() -> Any:
                 "camera=(), microphone=(self), geolocation=()"
             )
             # media-src blob: lets the UI play synthesized speech, which arrives
-            # as a blob URL; default-src alone refused it.
+            # as a blob URL; default-src alone refused it. connect-src: the clap
+            # helper on the user's own computer.
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                "media-src 'self' blob:"
+                f"media-src 'self' blob:; connect-src 'self' {HELPER_ADDRESS}"
             )
             return response
 
@@ -70,6 +74,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
     "Content-Security-Policy": (
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval'; media-src 'self' blob:"
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+        f"media-src 'self' blob:; connect-src 'self' {HELPER_ADDRESS}"
     ),
 }
