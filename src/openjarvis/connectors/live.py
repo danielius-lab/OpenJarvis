@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import httpx
 
-from openjarvis.connectors import ical_link, oauth
+from openjarvis.connectors import garmin, ical_link, oauth
 from openjarvis.connectors.google_auth import GoogleAuthError, call_with_refresh
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,21 @@ _TOPICS = {
         re.I,
     ),
     "github": re.compile(r"\b(github|git hub|pull requests?)\b", re.I),
+    "garmin": re.compile(
+        r"\b((?:my|on|from|in) garmin|garmin (?:data|say|says|show|shows)"
+        r"|(?:my|did i|have i|i) (?:sleep|slept|been sleeping)(?! schedule)"
+        r"|sleep (?:score|last night)"
+        r"|how many steps|my steps?|step (?:goal|count)|steps (?:today|yesterday)"
+        r"|my (?:\w+ )?(?:heart ?rate|pulse|hrv|stress|vo2(?: max)?|fitness age|fitness"
+        r"|work ?outs?|trainings?|practices?|activities|weight|oxygen|calories)"
+        r"|(?:did|have) i (?:work(?:ed)? ?out|train(?:ed)?|practi[cs]ed?|exercised?)"
+        r"|how (?:am i|have i been) doing|how was my (?:day|week)"
+        r"|(?:did|have) i (?:burn(?:ed|t)?|walk(?:ed)?|run)|how stressed"
+        r"|body battery|my last (?:run|walk|ride|swim)"
+        r"|(?:should|can) i (?:train|work ?out|exercise|go for a run|rest)"
+        r"|am i (?:tired|rested|recovered|fit|in shape))\b",
+        re.I,
+    ),
     "weather": re.compile(
         r"\b(weather|forecast"
         r"|temperature (outside|today|tonight|tomorrow|now|right now|in|is it)"
@@ -88,8 +103,12 @@ _HELP = re.compile(
 _LOOK_UP = re.compile(
     r"\W*(?:(?:please|jarvis|hey|ok|so|and|can you|could you)\W+)*"
     r"(?:what|what's|whats|when|which|who|do i|did|does|have|has|is|are|am i|will"
-    r"|any|show|read|check|tell me|list|how many)\b",
+    r"|any|show|read|check|tell me|list|how many|how much|how did|how was)\b",
     re.I,
+)
+# Advice can be given without seeing any data.
+_ADVICE = re.compile(
+    r"\b(should|can i|could i|improve|better|fix|tips?|advice|help|good way)\b", re.I
 )
 
 _FOLLOW_UP = re.compile(
@@ -229,6 +248,21 @@ def github():
     return GitHubNotificationsConnector(
         token_path=str(oauth._CONNECTORS_DIR / "github.json")
     )
+
+
+def garmin_key() -> str:
+    """The key of the user's Garmin account, or ""."""
+    return (oauth.load_tokens(saved_file("garmin")) or {}).get("token", "")
+
+
+def save_garmin_key(key: str) -> None:
+    """Remember the Garmin key once Garmin has accepted it."""
+    oauth.save_tokens(saved_file("garmin"), {"token": garmin.check_key(key)})
+
+
+def read_garmin(now: datetime, question: str = "") -> List[str]:
+    """Steps, heart, sleep and activities of the last days."""
+    return garmin.read(garmin_key(), now, question)
 
 
 def weather_place() -> Optional[Dict[str, Any]]:
@@ -635,6 +669,11 @@ def explain(exc: Exception) -> str:
     """Why an app could not be read, without technical details or secrets."""
     if isinstance(exc, GoogleAuthError):
         return "the Google sign-in has expired; sign in again in Settings"
+    if isinstance(exc, garmin.GarminKeyError):
+        return (
+            "the Garmin key has expired; in Settings, disconnect Garmin and connect "
+            "it again with a new key"
+        )
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
         if code == 401:
@@ -670,6 +709,10 @@ def _readers(questions: Sequence[str]) -> Dict[str, tuple[str, Optional[Callable
             "GitHub notifications",
             read_github if github().is_connected() else None,
         ),
+        "garmin": (
+            "Garmin watch",
+            (lambda now: read_garmin(now, question)) if garmin_key() else None,
+        ),
         "weather": (
             "Weather",
             (lambda now: read_weather(now, city)) if city or weather_place() else None,
@@ -698,6 +741,8 @@ def missing_app(questions: Sequence[str]) -> str:
     if any(readers[topic][1] is not None for topic in topics):
         return ""
     name = readers[topics[0]][0]
+    if name == "Garmin watch" and _ADVICE.search(questions[-1]):
+        return ""
     if name == "Weather":
         return (
             "Which city do you mean? You can also save your own city in Settings, "
