@@ -41,6 +41,11 @@ class SpeechSynthesizeRequest(BaseModel):
     speed: Optional[float] = None
 
 
+class OnlineVoiceRequest(BaseModel):
+    api_key: str = ""
+    voice_id: str = ""
+
+
 class MemoryStoreRequest(BaseModel):
     content: str
     metadata: Optional[Dict[str, Any]] = None
@@ -1194,6 +1199,16 @@ async def _resolve_tts_backend(request: Request):
     return backend
 
 
+def _online_voice(request: Request):
+    """Return the user's ElevenLabs voice, kept on app state."""
+    from openjarvis.speech.online_voice import OnlineVoice
+
+    voice = getattr(request.app.state, "online_voice", None)
+    if voice is None:
+        voice = request.app.state.online_voice = OnlineVoice()
+    return voice
+
+
 def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
     """Resolve the voice ID and speed to use with *backend*.
 
@@ -1216,7 +1231,7 @@ def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
 
 @speech_router.post("/synthesize")
 async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
-    """Synthesize text to speech and return the audio as WAV."""
+    """Synthesize text to speech: WAV, or MP3 from the user's online voice."""
     text = body.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Missing 'text'")
@@ -1232,11 +1247,28 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             status_code=501, detail="No text-to-speech backend available"
         )
 
+    from openjarvis.speech.online_voice import ONLINE_VOICE
+
     voice_id, speed = _tts_voice_and_speed(request, backend)
-    if body.voice_id:
-        voice_id = body.voice_id
     if body.speed is not None:
         speed = body.speed
+    # It goes in front of the local voice, and only where that one is the backup.
+    online = (
+        getattr(backend, "backend_id", "") == "kokoro_onnx"
+        and body.voice_id in (None, "", ONLINE_VOICE)
+        and await asyncio.to_thread(_online_voice(request).speak, text, speed)
+    )
+    if online:
+        return Response(
+            content=online.audio,
+            media_type="audio/mpeg",
+            headers={
+                "X-Voice-Id": ONLINE_VOICE,
+                "X-Sample-Rate": str(online.sample_rate),
+            },
+        )
+    if body.voice_id and body.voice_id != ONLINE_VOICE:
+        voice_id = body.voice_id
 
     try:
         result = await asyncio.to_thread(
@@ -1277,7 +1309,28 @@ async def tts_health(request: Request):
     # Cloud backends fetch their voice list over the network; a probe must not.
     if health["backend"] == "kokoro_onnx":
         health["voices"] = backend.available_voices()
+        if _online_voice(request).is_set:
+            from openjarvis.speech.online_voice import ONLINE_VOICE
+
+            health["voices"] = [ONLINE_VOICE, *health["voices"]]
     return health
+
+
+@speech_router.get("/online-voice")
+async def online_voice_status(request: Request):
+    """Say whether the ElevenLabs voice is set and what is wrong, if anything."""
+    return _online_voice(request).status()
+
+
+@speech_router.post("/online-voice")
+async def save_online_voice(request: Request, body: OnlineVoiceRequest):
+    """Try an ElevenLabs key and voice, and keep them when they work."""
+    voice = _online_voice(request)
+    try:
+        await asyncio.to_thread(voice.save, body.api_key, body.voice_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return voice.status()
 
 
 # ---- Feedback routes ----

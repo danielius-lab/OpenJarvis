@@ -6,6 +6,7 @@ import { useTtsStore } from '../../lib/tts';
 
 /** Kokoro ids read like bm_george: accent, gender, name. */
 function serverVoiceLabel(id: string): string {
+  if (id === 'elevenlabs') return 'My ElevenLabs voice';
   if (id === 'jarvis') return 'Jarvis (custom British blend)';
   const match = /^([ab])[fm]_(\w)(\w*)$/.exec(id);
   if (!match) return id;
@@ -124,7 +125,7 @@ export function JarvisVoiceControls({ onSaved }: { onSaved: () => void }) {
       )}
       <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
         {onServer
-          ? 'Spoken by your own Jarvis server. English voices only.'
+          ? 'Spoken by your own Jarvis server. English voices only. With your ElevenLabs voice, the spoken text is sent to ElevenLabs.'
           : "Voices marked (online) send the spoken text to your browser's maker. The others stay on this device."}
       </div>
     </div>

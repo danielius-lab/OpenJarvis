@@ -56,7 +56,7 @@ warm_up() {
     sound="$(mktemp)"
     # Voice first: the page waits for it, and the model keeps every core busy.
     curl -sf -o "$sound" "$api/speech/synthesize" \
-        -H 'Content-Type: application/json' -d '{"text":"I am ready."}' &&
+        -H 'Content-Type: application/json' -d '{"text":"I am ready.","voice_id":"jarvis"}' &&
         curl -s -o /dev/null -F "file=@$sound;filename=ready.wav" "$api/speech/transcribe"
     rm -f "$sound"
     curl -s -o /dev/null "$api/chat/completions" \

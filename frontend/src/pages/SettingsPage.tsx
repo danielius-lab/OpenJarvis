@@ -6,6 +6,7 @@ import { Reminders } from '../components/Settings/Reminders';
 import { PhoneSettings } from '../components/Settings/PhoneSettings';
 import { PowerSettings } from '../components/Settings/PowerSettings';
 import { UpdateStatus } from '../components/Settings/UpdateStatus';
+import { ElevenLabsRow } from '../components/Settings/ElevenLabsRow';
 import { JarvisVoiceControls } from '../components/Settings/JarvisVoiceControls';
 import { browserVoiceSupported } from '../lib/browser-voice';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -520,9 +521,10 @@ export function SettingsPage() {
           {!desktop && (
             <Section title="API keys">
               <p className="text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
-                An API key is a password that lets one program use another. Jarvis needs only Groq.
+                An API key is a password that lets one program use another. Jarvis needs only Groq. ElevenLabs is for your own voice.
               </p>
               <GroqRow />
+              <ElevenLabsRow />
               <SettingRow
                 label="Tavily (optional)"
                 description="Lets the slower Web & tools mode in Chat search the internet. Free key from tavily.com."

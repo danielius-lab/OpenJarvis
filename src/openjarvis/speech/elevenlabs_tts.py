@@ -11,7 +11,7 @@ import os
 import re
 import wave
 from collections.abc import Callable
-from typing import Any, List, TypeVar
+from typing import Any, List, Optional, TypeVar
 
 import httpx
 
@@ -34,6 +34,28 @@ _OUTPUT_FORMATS = {
     "wav": f"pcm_{_PCM_SAMPLE_RATE}",  # wrapped in a WAV header locally
 }
 _ResponseT = TypeVar("_ResponseT")
+
+
+class ElevenLabsError(RuntimeError):
+    """A failed request, with the status and ElevenLabs' own short reason code."""
+
+    def __init__(self, message: str, *, status_code: int = 0, reason: str = "") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.reason = reason
+
+
+def _reason_code(response: httpx.Response) -> str:
+    """Return the error's machine-readable code; never free text from the body."""
+    try:
+        detail = response.json()["detail"]
+        for field in ("status", "code"):
+            value = detail.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[a-z_]{1,60}", value):
+                return value
+    except Exception:
+        pass
+    return ""
 
 
 def _normalize_api_key(value: str) -> str:
@@ -66,12 +88,14 @@ def _request(
         # transport and decode errors can contain credential-bearing details.
         return read_response(response)
     except httpx.HTTPStatusError as exc:
-        raise RuntimeError(
-            f"ElevenLabs request failed (HTTP {exc.response.status_code})"
+        raise ElevenLabsError(
+            f"ElevenLabs request failed (HTTP {exc.response.status_code})",
+            status_code=exc.response.status_code,
+            reason=_reason_code(exc.response),
         ) from None
     except Exception as exc:
         # Preserve the error category, never its message, headers, URL, or body.
-        raise RuntimeError(
+        raise ElevenLabsError(
             f"ElevenLabs request failed ({type(exc).__name__})"
         ) from None
 
@@ -105,10 +129,14 @@ def _elevenlabs_synthesize(
     model: str = "eleven_multilingual_v2",
     output_format: str = "mp3",
     speed: float = 1.0,
+    post: Optional[Callable[..., httpx.Response]] = None,
 ) -> bytes:
-    """Call the ElevenLabs TTS API and return raw audio bytes."""
+    """Call the ElevenLabs TTS API and return raw audio bytes.
+
+    ``post`` lets a caller reuse one connection and choose its own timeout.
+    """
     return _request(
-        httpx.post,
+        post or httpx.post,
         f"/text-to-speech/{voice_id}",
         api_key,
         lambda response: response.content,
@@ -123,7 +151,7 @@ def _elevenlabs_synthesize(
                 else {}
             ),
         },
-        timeout=120.0,
+        **({} if post else {"timeout": 120.0}),
     )
 
 
@@ -134,8 +162,14 @@ class ElevenLabsTTSBackend(TTSBackend):
     backend_id = "elevenlabs"
 
     def __init__(
-        self, *, api_key: str = "", model: str = "", voice_id: str = ""
+        self,
+        *,
+        api_key: str = "",
+        model: str = "",
+        voice_id: str = "",
+        post: Optional[Callable[..., httpx.Response]] = None,
     ) -> None:
+        self._post = post
         self._api_key = _normalize_api_key(
             api_key or os.environ.get("ELEVENLABS_API_KEY", "")
         )
@@ -167,6 +201,7 @@ class ElevenLabsTTSBackend(TTSBackend):
             model=self._model,
             output_format=fmt,
             speed=speed,
+            **({"post": self._post} if self._post else {}),
         )
         if fmt == "wav":
             audio = _pcm_to_wav(audio)

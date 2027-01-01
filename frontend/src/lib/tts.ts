@@ -48,6 +48,8 @@ interface TtsStore {
   startReply: (id: string) => SpokenReply;
   stop: () => void;
   ensureHealth: () => Promise<void>;
+  /** Ask again, after the voices on the server changed. */
+  refreshHealth: () => Promise<void>;
   markAutoSpoken: (id: string) => void;
 }
 
@@ -175,6 +177,12 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
         healthProbe = null;
       });
     return healthProbe;
+  },
+
+  refreshHealth: () => {
+    healthProbe = null;
+    prepared.clear();
+    return get().ensureHealth();
   },
 
   markAutoSpoken: (id: string) => set({ autoSpokenId: id }),
