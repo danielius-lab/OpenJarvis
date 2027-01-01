@@ -499,6 +499,31 @@ export async function synthesizeSpeech(
   return res.blob();
 }
 
+export interface OnlineVoiceStatus {
+  set: boolean;
+  voice_id: string;
+  /** Why the backup voice speaks right now; empty when all is well. */
+  problem: string;
+}
+
+export async function fetchOnlineVoice(): Promise<OnlineVoiceStatus> {
+  const res = await apiFetch(`/v1/speech/online-voice`);
+  if (!res.ok) throw new Error(`Could not check ElevenLabs: ${res.status}`);
+  return res.json();
+}
+
+/** The server tries the key and the voice before it keeps them. */
+export async function saveOnlineVoice(apiKey: string, voiceId: string): Promise<OnlineVoiceStatus> {
+  const res = await apiFetch(`/v1/speech/online-voice`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: apiKey, voice_id: voiceId }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(typeof body?.detail === 'string' ? body.detail : `Could not save: ${res.status}`);
+  return body;
+}
+
 export async function fetchTtsHealth(): Promise<TtsHealth> {
   const res = await apiFetch(`/v1/speech/tts/health`);
   if (!res.ok) return { available: false };
