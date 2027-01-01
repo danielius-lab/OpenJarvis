@@ -34,6 +34,11 @@ DEFAULT_ONLINE_VOICE_ID = "R0pyEeYAUmUCykqmWP8F"
 # The quickest model, and at half the credits for each letter.
 _MODEL = "eleven_flash_v2_5"
 
+# Every sentence is made on its own, so without these each one gets a mood of
+# its own. High stability and a fixed seed keep one even tone throughout.
+_STEADY = {"stability": 0.95, "similarity_boost": 0.75, "style": 0.0}
+_SEED = 7
+
 # Waiting longer than this is worse than hearing the backup voice.
 _TIMEOUT = httpx.Timeout(6.0, connect=3.0)
 
@@ -107,11 +112,27 @@ class OnlineVoice:
 
     def _request(self, key: str, voice_id: str, text: str, speed: float) -> TTSResult:
         backend = ElevenLabsTTSBackend(
-            api_key=key, model=_MODEL, post=self._client.post
+            api_key=key,
+            model=_MODEL,
+            post=self._client.post,
+            voice_settings=_STEADY,
+            seed=_SEED,
         )
-        return backend.synthesize(
-            text, voice_id=voice_id, speed=speed, output_format="mp3"
-        )
+
+        def ask() -> TTSResult:
+            return backend.synthesize(
+                text, voice_id=voice_id, speed=speed, output_format="mp3"
+            )
+
+        try:
+            return ask()
+        except ElevenLabsError as exc:
+            # One more try when it is only busy, so that the backup voice doesn't
+            # cut in halfway through a reply.
+            if exc.status_code != 429 and exc.status_code < 500:
+                raise
+            time.sleep(0.3)
+            return ask()
 
     def save(self, api_key: str, voice_id: str = "") -> None:
         """Try the key and the voice for real, then keep them.
