@@ -431,14 +431,7 @@ def default_browser():
     """
     import winreg
 
-    def read(root, key, name):
-        try:
-            with winreg.OpenKey(root, key) as opened:
-                return winreg.QueryValueEx(opened, name)[0]
-        except OSError:
-            return ""
-
-    choice = read(
+    choice = registry_text(
         winreg.HKEY_CURRENT_USER,
         r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations"
         r"\https\UserChoice",
@@ -450,13 +443,30 @@ def default_browser():
         "BraveHTML": "brave.exe",
     }
     for start, program in programs.items():
-        if not choice.startswith(start):
-            continue
-        key = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{program}"
-        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-            path = read(root, key, "").strip('"')
-            if path and os.path.exists(path):
-                return path
+        if choice.startswith(start):
+            return path_of(program)
+    return None
+
+
+def registry_text(root, key, name):
+    import winreg
+
+    try:
+        with winreg.OpenKey(root, key) as opened:
+            return winreg.QueryValueEx(opened, name)[0]
+    except OSError:
+        return ""
+
+
+def path_of(program):
+    """Where a program such as chrome.exe is installed, or None."""
+    import winreg
+
+    key = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{program}"
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        path = registry_text(root, key, "").strip('"')
+        if path and os.path.exists(path):
+            return path
     return None
 
 
@@ -820,6 +830,8 @@ class Control:
         **{50029: "item", 50030: "document", 50031: "button"},
     }
 
+    WRITABLE = ("field", "document", "dropdown")
+
     def __init__(self, kind, name, value, box, password=False, focused=False):
         self.kind, self.name, self.value, self.box = kind, name, value, box
         self.password, self.focused = password, focused
@@ -1108,6 +1120,7 @@ class Computer:
     NO_CONSOLE = 0x08000000
     # What is typed there runs as a command, and hearing is never certain.
     CONSOLES = ("cmd", "powershell", "pwsh", "windowsterminal", "conhost", "wt")
+    BROWSERS = ("chrome", "msedge", "firefox", "brave", "opera", "vivaldi")
     NOT_WINDOWS = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
 
     def __init__(self, helper):
@@ -1116,6 +1129,7 @@ class Computer:
         self.store_apps = {}
         self.power_timer = None
         self.opening = None  # When something was opened, and the windows then.
+        self.edge_until = 0.0  # Websites go there right after the user opened it.
         self.looks = 0
         self.seen = None  # The window last read, and its controls by number.
         self.mouse = None  # Where he left the mouse.
@@ -1300,19 +1314,33 @@ class Computer:
         """After "open Notepad and type hello" its window needs a moment."""
         if not self.opening:
             return
-        since, before = self.opening
+        since, before, is_page = self.opening
+        known = {window for window, _ in before}
         self.opening = None
         while time.monotonic() - since < 8:
-            if {window for window, _ in self._windows()} - before:
+            # A new window, or a new page in an old one.
+            opened = [
+                window
+                for window, _ in set(self._windows()) - before
+                if window not in known
+                or (is_page and self._program(window) in self.BROWSERS)
+            ]
+            if opened:
                 time.sleep(0.7)  # Until it takes keys.
+                order = [window for window, _ in self._windows() if window in opened]
+                if order:
+                    self._bring_forward(order[0])
                 return
             time.sleep(0.2)
 
-    def _start(self, target):
-        self.opening = time.monotonic(), {window for window, _ in self._windows()}
+    def _start(self, target, program=None, is_page=False):
+        self.opening = time.monotonic(), set(self._windows()), is_page
         self._tap(self.WAIT_KEY)  # So that the new window may come to the front.
         self.api.AllowSetForegroundWindow(-1)
-        os.startfile(target)
+        if program:
+            subprocess.Popen([program, target])
+        else:
+            os.startfile(target)
 
     def _ready_for_keys(self):
         self._wait_for_opened()
@@ -1453,7 +1481,7 @@ class Computer:
         for place, control in found:
             is_text = control.kind == "text"
             # The box to write in often comes after a hundred links.
-            full = not room[is_text] and control.kind not in ("field", "document")
+            full = not room[is_text] and control.kind not in Control.WRITABLE
             if full or (is_text and control.name == last):
                 continue
             room[is_text] = max(0, room[is_text] - 1)
@@ -1506,7 +1534,7 @@ class Computer:
         text = str(asked.get("text") or "")
         if field.password:
             raise CannotDo("I never type passwords.")
-        if field.kind not in ("field", "document", "dropdown"):
+        if field.kind not in Control.WRITABLE:
             raise CannotDo("That is not a place to type in.")
         self._click_on(field)
         time.sleep(0.2)
@@ -1540,6 +1568,8 @@ class Computer:
     # What he can do
 
     def open_app(self, name):
+        edge = "edge" in words_of(name)
+        self.edge_until = time.monotonic() + 30 if edge else 0.0
         place = WINDOWS_PLACES.get(" ".join(words_of(name)))
         # A folder may share its name with a window: always open that.
         windows = [] if place and place.startswith("shell:") else self._windows_of(name)
@@ -1580,7 +1610,10 @@ class Computer:
         parts = urlsplit(address)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise CannotDo("That is not the address of a website.")
-        self._start(address)
+        # Chrome, whatever Windows would choose, unless the user wants Edge.
+        edge = time.monotonic() < self.edge_until
+        program = path_of("msedge.exe" if edge else "chrome.exe")
+        self._start(address, program, is_page=True)
         return f"{parts.hostname} is opening."
 
     def type_text(self, text):
@@ -1724,6 +1757,7 @@ def store_apps():
     return {pair[0]: r"shell:AppsFolder" + "\\" + pair[1].strip() for pair in pairs}
 
 
+VERSION = 3  # The Settings page knows the newest one.
 CONTROL_PORT = 47615  # The Jarvis page asks here; it knows the same number.
 
 
@@ -1760,7 +1794,8 @@ def serve_computer(computer, url, port=CONTROL_PORT):
         def do_GET(self):
             if not self._allowed():
                 return self._answer(403)
-            self._answer(200, {"ready": computer.helper.settings.control, "sees": True})
+            control = computer.helper.settings.control
+            self._answer(200, {"ready": control, "sees": True, "version": VERSION})
 
         def do_POST(self):
             if not self._allowed():

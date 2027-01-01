@@ -12,9 +12,14 @@ export type ComputerState = 'missing' | 'waiting' | 'blocked' | 'off' | 'ready';
 
 export const useComputerStore = create<{
   state: ComputerState;
-  /** Whether that helper is new enough to see the screen and click. */
-  sees: boolean;
-}>(() => ({ state: 'missing', sees: false }));
+  /** Which helper it is; the first ones did not say. */
+  version: number;
+}>(() => ({ state: 'missing', version: 0 }));
+
+/** The helper that Settings offers now: VERSION in jarvis-clap.pyw. */
+export const NEWEST_HELPER = 3;
+/** The first helper that sees the screen and clicks. */
+export const SEEING_HELPER = 2;
 
 export const computerReady = () => useComputerStore.getState().state === 'ready';
 
@@ -57,9 +62,13 @@ async function look(): Promise<void> {
   }, SILENT_MS);
   try {
     const answer = await fetch(HELPER_ADDRESS);
-    const { ready, sees = false } = (await answer.json()) as { ready: boolean; sees?: boolean };
+    const { ready, sees, version } = (await answer.json()) as {
+      ready: boolean;
+      sees?: boolean;
+      version?: number;
+    };
     asked = false;
-    useComputerStore.setState({ sees });
+    useComputerStore.setState({ version: version ?? (sees ? SEEING_HELPER : 1) });
     set(ready ? 'ready' : 'off');
   } catch {
     set((await isBlocked()) ? 'blocked' : 'missing');

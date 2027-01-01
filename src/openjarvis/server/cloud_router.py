@@ -20,7 +20,11 @@ import httpx
 from openjarvis.core.ollama_host import ollama_host_from_env
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message
-from openjarvis.server.computer import COMPUTER_RULES, ComputerRequest
+from openjarvis.server.computer import (
+    COMPUTER_RULES,
+    ComputerRequest,
+    in_the_right_browser,
+)
 from openjarvis.server.look_up import LOOK_UP_RULES, LookUps
 from openjarvis.server.reminders import REMINDER_RULES
 from openjarvis.server.screen import (
@@ -34,7 +38,7 @@ from openjarvis.server.screen import (
     use_screen,
     why_not,
 )
-from openjarvis.server.whole_jobs import ASK, PLAY, wants_more, whole_job
+from openjarvis.server.whole_jobs import ASK, PLAY, wants_more, whole_job, write
 from openjarvis.speech._stubs import TranscriptionResult
 
 logger = logging.getLogger(__name__)
@@ -454,16 +458,37 @@ async def _on_screen(
 
     That one ends the answer: what a screen says must not reach the other tools.
     """
-    for call in calls:
+    said: list[str] = []
+    steps = [
+        (call, look_ups.computer_request(call["name"], call["arguments"]))
+        for call in calls
+    ]
+    while steps:
+        call, before = steps.pop(0)
         wish = look_ups.screen_wish(call["name"], call["arguments"])
         if wish is None:
-            before = look_ups.computer_request(call["name"], call["arguments"])
-            if before:
+            if before and before.action == "type_text":
+                after = steps[0][1] if steps else None
+                enter = after is not None and after.is_enter
+                if enter:
+                    steps.pop(0)
+                key = _load_keys().get("GROQ_API_KEY", "")
+                words = False
+                async for part in write(
+                    before, enter, look_ups.asked, look_ups.on_computer, key
+                ):
+                    words = words or isinstance(part, str)
+                    yield part
+                if words:
+                    return
+                said.append(before.say or "Done.")
+            elif before:
                 yield before
                 result = await look_ups.on_computer(before)
                 if not result.ok:
                     yield why_not(result)
                     return
+                said.append(before.say or result.text)
             continue
         key = _load_keys().get("GROQ_API_KEY", "")
         if call["name"] == LOOK:
@@ -485,6 +510,7 @@ async def _on_screen(
             async for part in use_screen(job, look_ups.on_computer, key):
                 yield part
         return
+    yield " ".join(dict.fromkeys(said))
 
 
 async def continue_on_screen(job: Job) -> AsyncIterator[str | ComputerRequest]:
@@ -590,6 +616,7 @@ async def _stream_groq(
         wanted = [
             {**call, "id": call["id"] or f"call_{i}"} for i, call in calls.items()
         ]
+        wanted = in_the_right_browser(wanted, look_ups.asked)
         history.append(
             {
                 "role": "assistant",
@@ -620,7 +647,9 @@ async def _stream_groq(
                 )
             continue
         if any(
-            look_ups.screen_wish(c["name"], c["arguments"]) is not None for c in wanted
+            look_ups.screen_wish(c["name"], c["arguments"]) is not None
+            or look_ups.types(c["name"], c["arguments"])
+            for c in wanted
         ):
             async for part in _on_screen(wanted, question, max_tokens, look_ups):
                 yield part
