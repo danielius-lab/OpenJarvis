@@ -90,6 +90,7 @@ function useResearchCorpusSync(enabled: boolean): {
  */
 const CALLED_MS = 15_000;
 const CALLED_SILENCE_MS = 8_000;
+const HEARING_FAILED = 'Sorry, my hearing just failed. Please tap me and say that again.';
 /** Do not keep the microphone on forever when nobody needs him. */
 const UNUSED_MS = 10 * 60_000;
 
@@ -621,7 +622,11 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
           invitedRef.current = isJustCalled(text) || isWakeLine(text);
           void sendRef.current(text);
         })
-        .catch(() => setLive(false)); // The message is shown by useSpeech.
+        .catch(() => {
+          // Shown by useSpeech too, but nobody reads the screen while talking.
+          setLive(false);
+          void useTtsStore.getState().speak(generateId(), HEARING_FAILED);
+        });
     }, called ? CALLED_SILENCE_MS : undefined);
     if (!started) setLive(false);
     else if (!useTalkStore.getState().live) cancelRecording();

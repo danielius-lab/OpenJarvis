@@ -59,7 +59,7 @@ export const setMicLevel = (level: number) => {
   micLevel = level;
 };
 
-const SPEECH_LEVEL = 0.12;
+export const SPEECH_LEVEL = 0.12;
 /** Long enough to stop and think in the middle of a sentence. */
 const PAUSE_MS = 2500;
 /**

@@ -37,6 +37,14 @@ def _isolate_traces_db(tmp_path, monkeypatch):
     return db_path
 
 
+@pytest.fixture(autouse=True)
+def _groq_is_rested(monkeypatch):
+    """A limit used up in one test must not count in the next."""
+    from openjarvis.server import cloud_router
+
+    monkeypatch.setattr(cloud_router, "_groq_resting", {})
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _isolate_connector_dbs(tmp_path_factory):
     """Point the knowledge store and sync-state DBs at a per-module temp dir.
