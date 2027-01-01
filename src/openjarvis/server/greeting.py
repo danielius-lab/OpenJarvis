@@ -143,20 +143,6 @@ def _tasks(
     )
 
 
-def _plan(facts: Sequence[Fact], now: datetime) -> str:
-    """One plan, every day the next one."""
-    plans = [
-        fact
-        for fact in facts
-        if fact.group == "plan" and not fact.done and fact.year in (0, now.year)
-    ]
-    if not plans:
-        return ""
-    plan = plans[now.toordinal() % len(plans)]
-    which = f"your plan for {plan.year}" if plan.year else "one of your plans"
-    return f"And keep {which} in mind: {_clean(plan.text)}."
-
-
 def compose(facts: Sequence[Fact], now: datetime) -> str:
     """The whole greeting; what is not connected is simply left out."""
     pool = ThreadPoolExecutor(2)
@@ -196,7 +182,7 @@ def compose(facts: Sequence[Fact], now: datetime) -> str:
         for r in reminders.upcoming()
         if datetime.fromtimestamp(r.at, now.tzinfo).date() == now.date()
     ]
-    parts += [_tasks(facts, today, events, now), _plan(facts, now)]
+    parts.append(_tasks(facts, today, events, now))
     parts.append("What shall we do first?")
     return " ".join(part for part in parts if part)
 

@@ -66,13 +66,13 @@ def test_everything_connected(day):
         _fact("Call mum", "task"),
         _fact("Old thing", "task", done=True),
         _fact("Something for later", "task", year=2028),
+        # Plans are private: the user does not want them said out loud.
         _fact("Get a driving licence", "plan", year=2027),
     ]
     assert greeting.compose(facts, NOW) == (
         "Good morning, Daniel. You slept 7 hours and 12 minutes. "
         "On your calendar today: New Year, and Practice at 5 PM. "
         "Two tasks are on your list: Call mum at 6 PM, and Buy shoes. "
-        "And keep your plan for 2027 in mind: Get a driving licence. "
         "What shall we do first?"
     )
 
