@@ -185,7 +185,7 @@ def test_searching_needs_no_yes(talk):
 def test_stops_when_the_user_takes_the_mouse(talk):
     stopped = {"ok": False, "text": "The user moved the mouse.", "stop": True}
     words = talk("Click play", [_use(), _step(do="click", n=1)], click=stopped)
-    assert words == "On it. The user moved the mouse."
+    assert words == "On it. You moved the mouse."
 
 
 def test_does_not_go_on_forever(talk):

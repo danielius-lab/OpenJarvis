@@ -21,6 +21,7 @@ from openjarvis.server.computer import (
 )
 from openjarvis.server.reminders import CANCEL, REMINDER_TOOLS, SET, reminders, use_tool
 from openjarvis.server.screen import screen_tools
+from openjarvis.server.whole_jobs import whole_job_tools
 
 logger = logging.getLogger(__name__)
 
@@ -131,11 +132,15 @@ class LookUps:
         return self.computer and not self.found
 
     @property
+    def _screen_tools(self) -> List[Dict[str, Any]]:
+        return [*whole_job_tools(self.asked), *screen_tools(self.asked)]
+
+    @property
     def tools(self) -> List[Dict[str, Any]]:
         """What the model may use now."""
         tools = list(TOOLS)
         if self.may_control:
-            tools += [COMPUTER_TOOL, *screen_tools(self.asked)]
+            tools += [COMPUTER_TOOL, *self._screen_tools]
         return [*tools, *REMINDER_TOOLS] if self.may_remind else tools
 
     def is_reminder(self, name: str) -> bool:
@@ -154,7 +159,7 @@ class LookUps:
 
     def screen_wish(self, name: str, arguments: str) -> str | None:
         """What to find out or do on the screen, if this call is about that."""
-        allowed = screen_tools(self.asked) if self.may_control else []
+        allowed = self._screen_tools if self.may_control else []
         if name not in [tool["function"]["name"] for tool in allowed]:
             return None
         try:

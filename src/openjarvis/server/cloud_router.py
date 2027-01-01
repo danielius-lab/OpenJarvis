@@ -27,12 +27,14 @@ from openjarvis.server.screen import (
     LOOK,
     LOOK_RULES,
     SAY_BUSY,
+    USE,
     USE_RULES,
     Job,
     helper_request,
     use_screen,
     why_not,
 )
+from openjarvis.server.whole_jobs import ASK, PLAY, wants_more, whole_job
 from openjarvis.speech._stubs import TranscriptionResult
 
 logger = logging.getLogger(__name__)
@@ -463,12 +465,22 @@ async def _on_screen(
                     yield why_not(result)
                     return
             continue
+        key = _load_keys().get("GROQ_API_KEY", "")
         if call["name"] == LOOK:
             async for part in _look(question, max_tokens, look_ups):
                 yield part
+        elif call["name"] in (PLAY, ASK):
+            yield "On it. "
+            async for part in whole_job(
+                call["name"],
+                call["arguments"],
+                look_ups.asked,
+                look_ups.on_computer,
+                key,
+            ):
+                yield part
         else:
             yield "On it. "
-            key = _load_keys().get("GROQ_API_KEY", "")
             job = Job(wish=look_ups.asked, task=wish)
             async for part in use_screen(job, look_ups.on_computer, key):
                 yield part
@@ -627,6 +639,18 @@ async def _stream_groq(
                 said = [r.say or o.text for r, o in zip(requests, outcomes)]
                 if not wrote:
                     yield " ".join(dict.fromkeys(said))
+                if (
+                    requests[-1].action in ("open_app", "open_website")
+                    and wants_more(look_ups.asked)
+                    and look_ups.screen_wish(USE, "{}") is not None
+                ):
+                    # The model forgot the rest of what they want.
+                    yield " "
+                    key = _load_keys().get("GROQ_API_KEY", "")
+                    job = Job(wish=look_ups.asked, task=look_ups.asked)
+                    job.did += look_ups.done
+                    async for part in use_screen(job, look_ups.on_computer, key):
+                        yield part
                 return
             results = [outcome.text for outcome in outcomes]
         else:
