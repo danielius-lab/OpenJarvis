@@ -251,7 +251,7 @@ class PretendComputer:
 
     def do(self, action, value):
         self.did.append((action, value))
-        return True, "Fine."
+        return {"ok": True, "text": "Fine."}
 
 
 def test_only_the_jarvis_page_may_ask(clap):
@@ -279,3 +279,32 @@ def test_only_the_jarvis_page_may_ask(clap):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_sees_and_clicks_nothing_during_a_game(clap):
+    computer = object.__new__(clap.Computer)
+    computer.helper = SimpleNamespace(
+        settings=SimpleNamespace(control=True), playing=True
+    )
+    for action in ("look", "read_controls", "click"):
+        answer = computer.do(action, "")
+        assert answer["stop"] and not answer["ok"]
+
+
+def test_stops_when_the_user_moves_the_mouse(clap, monkeypatch):
+    computer = object.__new__(clap.Computer)
+    place = [(100, 100)]
+    monkeypatch.setattr(computer, "_mouse_now", lambda: place[0])
+    computer._check_mouse(start=True)
+    place[0] = (110, 105)  # Somebody touched the table.
+    computer._check_mouse()
+    place[0] = (400, 100)
+    with pytest.raises(clap.Stopped):
+        computer._check_mouse()
+
+
+def test_a_password_is_never_told(clap):
+    box = (0, 0, 9, 9)
+    shown = clap.Control("field", "Code", "1234", box, password=True).shown(1)
+    assert shown == {"n": 1, "kind": "field", "name": "Code"}
+    assert clap.Control("field", "City", "Rome", box).shown(2)["value"] == "Rome"

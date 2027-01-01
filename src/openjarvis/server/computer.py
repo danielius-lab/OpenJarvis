@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -21,14 +21,14 @@ logger = logging.getLogger(__name__)
 computer_router = APIRouter(prefix="/v1/computer", tags=["computer"])
 
 TOOL_NAME = "control_computer"
-# Looking through the Store apps of a slow computer takes a few seconds.
-_SECONDS = 20.0
+# Store apps, and the buttons of a large web page, take a slow computer a while.
+_SECONDS = 30.0
 
 COMPUTER_RULES = (
     "You can also control the user's Windows computer with control_computer. Use it "
     "whenever they ask for something to be done there, and never claim to have done "
     "it without calling it. For several steps, make all the calls at once, in order. "
-    "Only do what they asked for. You cannot see the screen or click on things."
+    "Only do what they asked for."
 )
 COMPUTER_MISSING = (
     "You cannot reach the user's computer now. If they want something done on it, "
@@ -88,7 +88,8 @@ _COMMAND = re.compile(
     r"(?:open|launch|start|run|close|quit|exit|switch to|minimi[sz]e|maximi[sz]e|"
     r"type|press|play|pause|resume|skip|next (?:song|track)|mute|unmute|"
     r"turn (?:it |the |my |up|down|off)|set the volume|volume|lock|restart|reboot|"
-    r"shut ?down|cancel|take a screenshot|show (?:me )?(?:the |my )?desktop)\b"
+    r"shut ?down|cancel|click|double.?click|scroll|"
+    r"take a screenshot|show (?:me )?(?:the |my )?desktop)\b"
     # "Jarvis, open Spotify" is often heard as "Jarvis opened Spotify".
     r"|\W*(?:hey\W+)?jarvis\W+(?:open|launch|start|close|play|pause|mute|turn)"
     r"e?[sd]\b",
@@ -136,6 +137,11 @@ class ComputerResult(BaseModel):
     id: str
     ok: bool
     text: str = Field(default="", max_length=500)
+    # Only for what it was asked to look at; neither is kept.
+    picture: str = Field(default="", max_length=6_000_000)
+    screen: Optional[Dict[str, Any]] = None
+    # True when the user took over, so that nothing more may be done.
+    stop: bool = False
 
 
 _waiting: Dict[str, ComputerRequest] = {}

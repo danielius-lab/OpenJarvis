@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import imaplib
 import json
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -338,6 +340,10 @@ def test_calendar_facts(client):
     assert "Monday 28 December, 14:00 to 15:00: Dentist" in facts
     assert "Tuesday 29 December, all day: Party" in facts
     assert "Over" not in facts
+    assert live.calendar_connected()
+    assert [e.title for e in live.calendar_today(NOW)] == ["Dentist"]
+    (party,) = live.calendar_today(NOW + timedelta(days=1))
+    assert party.title == "Party"
 
 
 @respx.mock
@@ -506,7 +512,14 @@ def test_calendar_with_one_pasted_link(client):
     assert _app(client, "calendar")["connected"]
     assert client.post("/v1/apps/calendar/test").json() == {"works": True}
 
-    lines = live.read_calendar_link(NOW.astimezone(ZoneInfo("Europe/Oslo")))
+    here = NOW.astimezone(ZoneInfo("Europe/Oslo"))
+    assert live.calendar_connected()
+    assert [e.title for e in live.calendar_today(here)] == [
+        "Dentist, with a very long name"
+    ]
+    birthday = live.calendar_today(here + timedelta(days=4))
+    assert [e.title for e in birthday] == ["Birthday"]
+    lines = live.read_calendar_link(here)
     assert lines == [
         "Monday 28 December, 15:00 to 16:00: Dentist, with a very long name "
         "at Main Street 1",
@@ -547,9 +560,8 @@ GARMIN_TOKEN = f"{GARMIN}/personalapitoken-service/personal-api/personal-api-key
 
 
 @pytest.fixture
-def garmin_data():
+def garmin_data(client):
     """Made-up answers in the shape that Garmin uses."""
-    garmin.forget_token()
     with respx.mock(assert_all_called=False) as mock:
         mock.post(GARMIN_TOKEN, headers={"Authorization": "ApiKey good"}).respond(
             text="day.token"
@@ -599,7 +611,6 @@ def garmin_data():
             ]
         )
         yield mock
-    garmin.forget_token()
 
 
 def test_garmin(client, garmin_data):
@@ -610,7 +621,9 @@ def test_garmin(client, garmin_data):
     good = client.post("/v1/apps/garmin/connect", json={"token": " good\n"})
     assert good.status_code == 200
     assert _app(client, "garmin")["connected"]
-    assert client.post("/v1/apps/garmin/test").json() == {"works": True}
+    tested = client.post("/v1/apps/garmin/test").json()
+    assert tested["works"]
+    assert "1000 steps" in tested["seen"] and "slept 7 h 30 min" in tested["seen"]
 
     facts = live.live_facts(["How did I sleep last night?"], NOW)
     assert "Monday 28 December (today): 1000 steps (goal 7000)" in facts
@@ -662,6 +675,9 @@ def test_garmin_day_token_is_renewed(client, garmin_data):
         ("How was my practice?", True),
         ("Did I work out this week?", True),
         ("How am I doing today?", True),
+        ("Synchronize Garmin", True),
+        ("Is Garmin connected?", True),
+        ("What workouts did I do this week?", True),
         ("What are the next steps?", False),
         ("How many people use Garmin?", False),
         ("What is a normal heart rate?", False),
@@ -676,3 +692,48 @@ def test_garmin_topic(question, asks):
 def test_garmin_not_connected(client):
     assert "cannot see your Garmin" in live.missing_app(["How did I sleep?"])
     assert not live.missing_app(["What can I do to improve my sleep?"])
+
+
+@respx.mock
+def test_last_night_is_only_the_night_of_today(client):
+    garmin.forget_token()
+    respx.post(url__startswith=garmin._BASE).respond(text="token")
+    nights = respx.get(url__startswith=f"{garmin._BASE}/sleep-service").respond(
+        json=[{"calendarDate": "2026-12-28", "sleepTimeSeconds": 25200}]
+    )
+    morning = datetime(2026, 12, 28, 8, tzinfo=timezone.utc)
+    assert garmin.last_night("key", morning) == 25200
+    nights.respond(json=[{"calendarDate": "2026-12-27", "sleepTimeSeconds": 25200}])
+    assert garmin.last_night("key", morning) is None
+    garmin.forget_token()
+
+
+def test_garmin_keeps_its_token_when_the_cloud_is_refused(client, garmin_data):
+    """Garmin gives no new token to some cloud computers, but the old one works."""
+    day = base64.urlsafe_b64encode(
+        json.dumps({"exp": time.time() + 3600}).encode()
+    ).decode()
+    sign_in = garmin_data.post(GARMIN_TOKEN, headers={"Authorization": "ApiKey good"})
+    sign_in.respond(text=f"a.{day}.c")
+    client.post("/v1/apps/garmin/connect", json={"token": "good"})
+    sign_in.respond(500)
+    assert client.post("/v1/apps/garmin/test").json()["works"]
+
+    garmin.forget_token()
+    problem = client.post("/v1/apps/garmin/test").json()["problem"]
+    assert "error 500" in problem and "not the problem" in problem
+    reply = client.post("/v1/apps/garmin/connect", json={"token": "good"})
+    assert "Your key is not the problem" in reply.json()["detail"]
+
+
+def test_garmin_without_any_data_is_not_called_working(client, garmin_data):
+    client.post("/v1/apps/garmin/connect", json={"token": "good"})
+    garmin_data.get(url__startswith=f"{GARMIN}/").respond(204)
+    for path in (
+        "usersummary-service/v2/dailysummaries",
+        "sleep-service/sleep/dailySleepSummariesByDate",
+    ):
+        garmin_data.get(f"{GARMIN}/{path}").respond(204)
+    garmin_data.get(url__startswith=f"{GARMIN}/activitylist-service/").respond(204)
+    tested = client.post("/v1/apps/garmin/test").json()
+    assert not tested["works"] and "sent no data" in tested["problem"]

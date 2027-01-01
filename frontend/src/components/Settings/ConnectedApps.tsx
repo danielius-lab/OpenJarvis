@@ -244,11 +244,12 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
   const waiting = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   useEffect(() => () => clearInterval(waiting.current), []);
 
+  const looked = useRef(false);
   const check = async () => {
     setBusy('Checking...');
     try {
-      const problem = await tryApp(card.id);
-      setNote(problem ? { text: problem, good: false } : { text: `It works. Ask: "${card.example}"`, good: true });
+      const { problem, seen } = await tryApp(card.id);
+      setNote(problem ? { text: problem, good: false } : { text: `It works. ${seen ? `Newest: ${seen} ` : ''}Ask: "${card.example}"`, good: true });
     } catch (e) {
       setNote({ text: message(e), good: false });
     }
@@ -262,6 +263,7 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
       await connectApp(card.id, entered);
       setValues({});
       setOpen(false);
+      looked.current = true; // Checked just below.
       await reload();
       await check();
     } catch (e) {
@@ -312,6 +314,13 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
     setBusy('');
   };
 
+  // A saved Garmin key does not mean that data arrives, so look right away.
+  useEffect(() => {
+    if (card.id !== 'garmin' || !app.connected || looked.current) return;
+    looked.current = true;
+    void check();
+  });
+
   const complete = card.fields.every((f) => values[f.name]?.trim());
 
   return (
@@ -322,7 +331,7 @@ function AppRow({ card, app, reload }: { card: AppCard; app: AppStatus; reload: 
           <div className="min-w-0">
             <div className="text-sm" style={{ color: 'var(--color-text)' }}>{card.name}</div>
             <div className="text-xs mt-0.5" style={{ color: app.connected ? 'var(--color-success)' : 'var(--color-text-tertiary)' }}>
-              {app.connected ? 'Connected' : card.about}
+              {app.connected ? (card.id === 'garmin' ? 'Key saved' : 'Connected') : card.about}
             </div>
           </div>
         </div>

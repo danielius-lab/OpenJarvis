@@ -121,10 +121,15 @@ def is_reminder(text: str) -> bool:
     return bool(_TASK_WITH_TIME.search(text)) and not _QUESTION.match(text)
 
 
+def spoken_clock(at: datetime) -> str:
+    """The time of day, as people say it: 5 PM or 5:30 PM."""
+    clock = f"{at.hour % 12 or 12}{f':{at.minute:02d}' if at.minute else ''}"
+    return clock + (" AM" if at.hour < 12 else " PM")
+
+
 def spoken_time(at: datetime, now: datetime) -> str:
     """When that is, as people say it."""
-    clock = f"{at.hour % 12 or 12}{f':{at.minute:02d}' if at.minute else ''}"
-    clock += " AM" if at.hour < 12 else " PM"
+    clock = spoken_clock(at)
     days = (at.date() - now.date()).days
     if days in (0, 1):
         return f"{'tomorrow' if days else 'today'} at {clock}"

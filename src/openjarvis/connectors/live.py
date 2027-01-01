@@ -12,7 +12,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from urllib.parse import quote
@@ -56,6 +56,10 @@ _TOPICS = {
     "github": re.compile(r"\b(github|git hub|pull requests?)\b", re.I),
     "garmin": re.compile(
         r"\b((?:my|on|from|in) garmin|garmin (?:data|say|says|show|shows)"
+        r"|(?:sync\w*|synchron\w*|check|read|refresh|update|connect)\b.*\bgarmin"
+        r"|garmin\b.*\b(?:sync\w*|synchron\w*|connected|work\w*)"
+        r"|my (?:watch|stats|health|recovery)|how tired am i"
+        r"|work ?outs did i|(?:yesterday|today|last week)'?s practice"
         r"|(?:my|did i|have i|i) (?:sleep|slept|been sleeping)(?! schedule)"
         r"|sleep (?:score|last night)"
         r"|how many steps|my steps?|step (?:goal|count)|steps (?:today|yesterday)"
@@ -142,7 +146,8 @@ def topics_for(questions: Sequence[str]) -> List[str]:
     if "weather" in found and _NOT_THE_FORECAST.search(last):
         found.remove("weather")
     if not _PERSONAL.search(last):
-        found = [name for name in found if name == "weather"]
+        about_garmin = re.search(r"\bgarmin\b", last, re.I)
+        found = [n for n in found if n == "weather" or n == "garmin" and about_garmin]
     if found:
         return found
     if (
@@ -351,8 +356,8 @@ def _when(value: str, zone: Optional[tzinfo]) -> datetime:
     return moment.astimezone(zone) if moment.tzinfo else moment
 
 
-def read_calendar(now: datetime) -> List[str]:
-    """Events from today until a week from now, soonest first."""
+def _google_events(now: datetime) -> List[ical_link.Event]:
+    """Entries from today until a week from now, soonest first."""
     path = saved_file("gcalendar")
     base = "https://www.googleapis.com/calendar/v3"
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -375,32 +380,52 @@ def read_calendar(now: datetime) -> List[str]:
         )
         for event in page.get("items", []):
             begin, end = event.get("start", {}), event.get("end", {})
-            title = _short(event.get("summary") or "(no title)")
-            place = _short(event.get("location", ""), 60)
+            title = event.get("summary") or "(no title)"
+            place = event.get("location", "")
             if begin.get("dateTime"):
                 at = _when(begin["dateTime"], now.tzinfo)
                 until = _when(end.get("dateTime", begin["dateTime"]), now.tzinfo)
-                if until < now:
-                    continue
-                text = f"{at:%A %d %B, %H:%M} to {until:%H:%M}: {title}"
                 order = at.replace(tzinfo=None)
             elif begin.get("date"):
-                day = datetime.fromisoformat(begin["date"])
-                text = f"{day:%A %d %B}, all day: {title}"
-                order = day
+                order = datetime.fromisoformat(begin["date"])
+                at = order.date()
+                last = end.get("date")
+                until = date.fromisoformat(last) if last else at + timedelta(days=1)
             else:
                 continue
-            events.append((order, text + (f" at {place}" if place else "")))
+            events.append((order, ical_link.Event(title, place, at, until)))
     events.sort(key=lambda item: item[0])
-    return [text for _, text in events[:15]] or ["Nothing in the next seven days."]
+    return [event for _, event in events]
 
 
-def read_calendar_link(now: datetime) -> List[str]:
+def _link_events(now: datetime) -> List[ical_link.Event]:
     """The same week, read through the secret calendar link."""
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     text = ical_link.download(calendar_link())
+    return ical_link.upcoming(text, start, start + timedelta(days=8))
+
+
+def calendar_connected() -> bool:
+    """Whether a calendar can be read at all."""
+    return bool(calendar_link()) or google_connected()
+
+
+def calendar_today(now: datetime) -> List[ical_link.Event]:
+    """What is on today and not over yet, soonest first."""
+    today = now.date()
+    found = []
+    for event in _link_events(now) if calendar_link() else _google_events(now):
+        if isinstance(event.start, datetime):
+            if event.start.date() <= today and event.end > now:
+                found.append(event)
+        elif event.start <= today < event.end:
+            found.append(event)
+    return found
+
+
+def _event_lines(events: List[ical_link.Event], now: datetime) -> List[str]:
     lines = []
-    for event in ical_link.upcoming(text, start, start + timedelta(days=8)):
+    for event in events:
         if isinstance(event.start, datetime):
             if event.end < now:
                 continue
@@ -410,6 +435,16 @@ def read_calendar_link(now: datetime) -> List[str]:
         place = f" at {_short(event.place, 60)}" if event.place else ""
         lines.append(f"{when}: {_short(event.title)}{place}")
     return lines[:15] or ["Nothing in the next seven days."]
+
+
+def read_calendar(now: datetime) -> List[str]:
+    """The coming week from the Google sign-in, as lines for the prompt."""
+    return _event_lines(_google_events(now), now)
+
+
+def read_calendar_link(now: datetime) -> List[str]:
+    """The coming week from the secret link, as lines for the prompt."""
+    return _event_lines(_link_events(now), now)
 
 
 def read_google_mail(now: datetime, question: str = "") -> List[str]:
@@ -673,6 +708,11 @@ def explain(exc: Exception) -> str:
         return (
             "the Garmin key has expired; in Settings, disconnect Garmin and connect "
             "it again with a new key"
+        )
+    if isinstance(exc, garmin.GarminSignInError):
+        return (
+            f"Garmin did not let Jarvis sign in just now (error {exc.status}); the key "
+            "is not the problem"
         )
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code

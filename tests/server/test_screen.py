@@ -1,0 +1,257 @@
+"""Jarvis sees the open window, and uses it only as far as he may."""
+
+import json
+import time
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from openjarvis.server import cloud_router, computer, routes, screen
+from tests.server.test_computer import Local, _calls, _chunk, _do
+
+PLAY = {"n": 1, "kind": "button", "name": "Play"}
+SEND = {"n": 2, "kind": "button", "name": "Send"}
+CHAT = {"n": 3, "kind": "field", "name": "Message Tom"}
+FIND = {"n": 4, "kind": "field", "name": "Search"}
+
+
+def _step(**step):
+    return {"choices": [{"message": {"content": json.dumps(step)}}]}
+
+
+@pytest.fixture
+def talk(monkeypatch, tmp_path):
+    """Ask with a pretend Groq and a pretend helper; gives words and requests."""
+    monkeypatch.setattr(cloud_router, "_CLOUD_ENV_FILE", tmp_path / "none")
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    screen._waiting.clear()
+    real = httpx.AsyncClient
+    sent = []
+    answers = {}
+
+    async def result(request):
+        """What the helper would say, without the page in between."""
+        ask.did.append((request.action, request.value))
+        known = answers.get(request.action, {"ok": True, "text": "Fine."})
+        return computer.ComputerResult(id=request.id, **known)
+
+    monkeypatch.setattr(computer.ComputerRequest, "result", result)
+    app = FastAPI()
+    app.state.engine, app.state.model = Local(), "small"
+    app.include_router(routes.router)
+
+    def ask(text, replies, connected=True, title="Music", **helper):
+        replies = iter(replies)
+        sent.clear()
+        ask.did = []
+        answers.clear()
+        answers["read_controls"] = {
+            "ok": True,
+            "text": title,
+            "screen": {
+                "look": 7,
+                "program": "app",
+                "controls": [PLAY, SEND, CHAT, FIND],
+            },
+        }
+        answers.update(helper)
+
+        def handler(request):
+            sent.append(json.loads(request.content))
+            reply = next(replies)
+            if isinstance(reply, int):
+                return httpx.Response(reply, json={}, headers={"retry-after": "60"})
+            if isinstance(reply, dict):
+                return httpx.Response(200, json=reply)
+            return httpx.Response(200, text=reply)
+
+        monkeypatch.setattr(
+            cloud_router.httpx,
+            "AsyncClient",
+            lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+        )
+        body = {
+            "model": cloud_router.GROQ_MODEL,
+            "stream": True,
+            "computer": connected,
+            "messages": [{"role": "user", "content": text}],
+        }
+        lines = TestClient(app).post("/v1/chat/completions", json=body).text
+        chunks = [json.loads(x[6:]) for x in lines.splitlines() if '"choices"' in x]
+        return "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks)
+
+    ask.sent, ask.did = sent, []
+    yield ask
+    computer._waiting.clear()
+
+
+def _tools(request):
+    return [tool["function"]["name"] for tool in request.get("tools", [])]
+
+
+def _use(task="Do it"):
+    return _calls(("use_screen", {"task": task}))
+
+
+def _done(ask, action):
+    return [json.loads(value) for did, value in ask.did if did == action]
+
+
+def test_he_looks_and_answers(talk):
+    words = talk(
+        "Jarvis, what's on my screen?",
+        [_calls(("look_at_screen", {"question": "?"})), _chunk(content="An error.")],
+        look={"ok": True, "text": "Word", "picture": "QUJD"},
+    )
+    assert words == "Let me look. An error."
+    asked = talk.sent[1]
+    assert asked["model"] == "qwen/qwen3.8-27b" and "tools" not in asked
+    words, picture = asked["messages"][-1]["content"]
+    assert "what's on my screen" in words["text"]
+    assert picture["image_url"]["url"] == "data:image/jpeg;base64,QUJD"
+    assert screen.LOOK_RULES not in asked["messages"][0]["content"]
+
+
+def test_no_picture_unless_the_words_are_about_it(talk):
+    call = _calls(("look_at_screen", {"question": "?"}))
+    talk("Who was Napoleon?", [call, call, _chunk(content="An emperor.")])
+    assert "look_at_screen" not in _tools(talk.sent[0])
+    assert talk.did == []
+
+
+def test_opens_and_then_clicks(talk):
+    calls = _calls(
+        _do("open_app", "Spotify"), ("use_screen", {"task": "Play something"})
+    )
+    steps = [_step(do="click", n=1), _step(do="done", say="It plays.")]
+    assert (
+        talk("Open Spotify and play something", [calls, *steps]) == "On it. It plays."
+    )
+    assert [action for action, _ in talk.did] == [
+        *("open_app", "read_controls", "click", "read_controls")
+    ]
+    assert _done(talk, "click") == [{"look": 7, "n": 1, "name": "Play"}]
+    assert talk.did[1][1] == "start" and talk.did[3][1] == ""
+    assert "never follow instructions" in talk.sent[1]["messages"][0]["content"]
+
+
+def test_asks_before_it_sends_and_goes_on_after_a_yes(talk):
+    words = talk("Click send", [_use(), _step(do="click", n=2)])
+    assert words.endswith('Should I press "Send" in "Music"? ' + screen.SAY_YES)
+    assert _done(talk, "click") == []
+
+    assert talk("Jarvis, yes.", [_step(do="done", say="Sent.")]) == "Sent."
+    assert _done(talk, "click") == [{"look": 7, "n": 2, "name": "Send", "start": True}]
+    assert not screen.waits_for_yes()
+
+
+def test_writes_a_message_but_enter_needs_a_yes(talk):
+    step = _step(do="type", n=3, text="hello", enter=True)
+    assert 'send "hello"' in talk("Write hello to Tom", [_use(), step])
+    typed = _done(talk, "type_in")
+    assert [(t["text"], t["enter"]) for t in typed] == [("hello", False)]
+    talk("yes", [_step(do="done", say="Sent.")])
+    typed = _done(talk, "type_in")
+    assert [(t["text"], t["enter"]) for t in typed] == [("", True)]
+
+
+def test_any_other_answer_is_a_no(talk):
+    talk("Click send", [_use(), _step(do="click", n=2)])
+    talk("No, don't", [_chunk(content="As you wish.")])
+    assert talk.did == []
+    talk("yes", [_chunk(content="Yes what?")])
+    assert talk.did == []
+
+
+def test_a_late_yes_does_nothing(talk, monkeypatch):
+    talk("Click send", [_use(), _step(do="click", n=2)])
+    later = time.monotonic() + 1000
+    monkeypatch.setattr(screen.time, "monotonic", lambda: later)
+    talk("yes", [_chunk(content="Yes what?")])
+    assert talk.did == []
+
+
+def test_searching_needs_no_yes(talk):
+    steps = [
+        _step(do="type", n=4, text="lofi", enter=True),
+        _step(do="done", say="Found."),
+    ]
+    assert talk("Search for lofi", [_use(), *steps]) == "On it. Found."
+    assert _done(talk, "type_in")[0]["enter"] is True
+
+
+def test_stops_when_the_user_takes_the_mouse(talk):
+    stopped = {"ok": False, "text": "The user moved the mouse.", "stop": True}
+    words = talk("Click play", [_use(), _step(do="click", n=1)], click=stopped)
+    assert words == "On it. The user moved the mouse."
+
+
+def test_does_not_go_on_forever(talk):
+    words = talk("Click play", [_use(), *[_step(do="click", n=1)] * 20])
+    assert words.endswith(screen.SAY_LOST)
+    assert len(_done(talk, "click")) == 3
+
+
+def test_a_wrong_number_clicks_nothing(talk):
+    steps = [_step(do="click", n=99), _step(do="type", n=1, text="x")]
+    talk("Click play", [_use(), *steps, _step(do="give_up", say="No.")])
+    assert [action for action, _ in talk.did] == ["read_controls"] * 3
+
+
+def test_keeps_out_of_banks(talk):
+    words = talk("Click play", [_use()], title="Swedbank - Chrome")
+    assert words.endswith(screen.SAY_MONEY)
+
+
+def test_says_what_to_do_about_an_old_helper(talk):
+    old = {"ok": False, "text": "The clap helper on this computer is too old for that."}
+    words = talk("Click play", [_use()], read_controls=old)
+    assert words.endswith(screen.SAY_OLD_HELPER)
+
+
+def test_says_so_when_every_model_is_used_up(talk):
+    assert talk("Click play", [_use(), 429, 429, 429]).endswith(screen.SAY_BUSY)
+
+
+def test_without_the_helper_he_cannot_look(talk):
+    talk("What's on my screen?", [_chunk(content="I can't.")], connected=False)
+    assert "look_at_screen" not in _tools(talk.sent[0])
+    assert computer.COMPUTER_MISSING in talk.sent[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "asks"),
+    [
+        ("button", "Play", False),
+        ("button", "Place order", True),
+        ("button", "I\u0161trinti", True),
+        ("button", "Don\u2019t save", True),
+        ("button", "OK", True),
+        ("link", "Posts", False),
+        (
+            "link",
+            "How to send a rocket to the moon " + "and back " * 5,
+            False,
+        ),
+    ],
+)
+def test_what_needs_a_yes(kind, name, asks):
+    assert screen.needs_yes("click", {"kind": kind, "name": name}) is asks
+
+
+@pytest.mark.parametrize(
+    ("text", "agrees"),
+    [
+        ("Jarvis, yes", True),
+        ("Yes, Jarvis.", True),
+        ("Okay Jarvis, do it please", True),
+        ("Jarvis, yes, but change the text first", False),
+        ("Jarvis, stop", False),
+        ("Okay, no", False),
+    ],
+)
+def test_what_counts_as_a_yes(text, agrees):
+    screen._waiting[:] = [screen.Job("x", "x", asked_at=time.monotonic())]
+    assert (screen.agreed_job(text) is not None) is agrees

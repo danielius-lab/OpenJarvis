@@ -44,6 +44,16 @@ from openjarvis.server.models import (
 )
 from openjarvis.server.reminders import OFFLINE_REPLY as NO_REMINDERS_REPLY
 from openjarvis.server.reminders import is_reminder, reminder_rules
+from openjarvis.server.screen import (
+    LOOK,
+    LOOK_RULES,
+    USE,
+    USE_RULES,
+    about_screen,
+    agreed_job,
+    screen_tools,
+    waits_for_yes,
+)
 from openjarvis.server.sse_keepalive import with_keepalive
 from openjarvis.server.think import needs_internet, needs_thought
 
@@ -105,7 +115,8 @@ _SPOKEN_STYLE = (
     "through speech recognition, which swaps words for others that sound alike, "
     "such as a nap for an app. When a word does not fit, take the one that sounds "
     "like it and fits what you talk about, and answer that without mentioning it. "
-    "Only when you cannot tell what they meant, ask in one short question."
+    "Never ask them to clarify or repeat what they said: go with the likeliest "
+    "meaning."
 )
 
 
@@ -361,7 +372,15 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         if await asyncio.to_thread(can_answer, [q for q in asked if q]):
             use_server_agent = False
         # Nor can they reach the user's computer.
-        elif request_body.computer and asked and is_command(asked[-1] or ""):
+        elif (
+            request_body.computer
+            and asked
+            and (
+                is_command(asked[-1] or "")
+                or about_screen(asked[-1] or "")
+                or waits_for_yes()
+            )
+        ):
             use_server_agent = False
         # Nor can they set reminders.
         elif model.startswith("groq/") and asked and is_reminder(asked[-1] or ""):
@@ -1272,6 +1291,7 @@ async def _handle_stream(
     import time
 
     from openjarvis.server.cloud_router import (
+        continue_on_screen,
         get_provider,
         stream_cloud,
         stream_local,
@@ -1291,9 +1311,17 @@ async def _handle_stream(
     use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
     use_groq = use_cloud and get_provider(model) == "groq"
     questions = [m.content for m in req.messages if m.role == "user" and m.content]
-    command = bool(questions) and is_command(questions[-1])
+    command = bool(questions) and (
+        is_command(questions[-1]) or about_screen(questions[-1])
+    )
+    # Something on the screen may be waiting for a yes, or for any other answer.
+    job = agreed_job(questions[-1]) if req.computer and questions else None
+    if not use_groq:
+        job = None
     reminder = bool(questions) and is_reminder(questions[-1])
-    if use_groq and req.computer and command:
+    if job:
+        pass  # Nothing to read or look up: he only goes on.
+    elif use_groq and req.computer and command:
         look_ups_allowed = True  # "Open my email" is not a question about it.
     elif use_groq and reminder and not fixed_reply:
         look_ups_allowed = True  # Nor is "remind me to check my email".
@@ -1393,13 +1421,18 @@ async def _handle_stream(
             look_ups = None
             if look_ups_allowed:
                 now = _local_now(app_config)
-                look_ups = LookUps(now, computer=req.computer)
+                look_ups = LookUps(now, computer=req.computer, asked=query_text)
             think = needs_thought(query_text)
             asked = _add_smart_rules(messages, think)
             if look_ups:
                 asked = _add_rules(asked, LOOK_UP_RULES)
                 if req.computer:
                     asked = _add_rules(asked, COMPUTER_RULES)
+                    tools = [t["function"]["name"] for t in screen_tools(query_text)]
+                    if LOOK in tools:
+                        asked = _add_rules(asked, LOOK_RULES)
+                    if USE in tools:
+                        asked = _add_rules(asked, USE_RULES)
                 asked = _add_rules(asked, reminder_rules(now))
             if command and not req.computer:
                 asked = _add_rules(asked, COMPUTER_MISSING)
@@ -1504,6 +1537,8 @@ async def _handle_stream(
             # is_cloud attribute.
             if fixed_reply:
                 token_iter = ready_reply()
+            elif job:
+                token_iter = continue_on_screen(job)
             elif use_groq:
                 token_iter = online()
             elif use_cloud:

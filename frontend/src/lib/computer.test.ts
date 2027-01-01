@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computerReady, doOnComputer, findComputer, HELPER_ADDRESS, useComputerStore } from './computer';
+import { computerReady, doOnComputer, findComputer, HELPER_ADDRESS, phaseFor, useComputerStore } from './computer';
 
 const json = (body: unknown) => new Response(JSON.stringify(body));
 
@@ -52,5 +52,23 @@ describe('computer control', () => {
     void doOnComputer('{"id":"1","action":"open_app","value":"Notepad"}');
     await doOnComputer('{"id":"2","action":"type_text","value":"Hi"}');
     expect(seen).toEqual(['do open_app', 'result 1 true', 'do type_text', 'result 2 true']);
+  });
+
+  it('knows whether the helper is new enough to see', async () => {
+    fetchMock.mockResolvedValue(json({ ready: true, sees: true }));
+    await findComputer();
+    expect(useComputerStore.getState().sees).toBe(true);
+    fetchMock.mockResolvedValue(json({ ready: true }));
+    await findComputer();
+    expect(useComputerStore.getState().sees).toBe(false);
+  });
+
+  it('passes on what the helper saw', async () => {
+    const seen = { ok: true, text: 'Word', picture: 'QUJD' };
+    fetchMock.mockImplementation(async () => json(seen));
+    await doOnComputer('{"id":"3","action":"look","value":""}');
+    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ ...seen, id: '3' });
+    expect(phaseFor('{"action":"look"}')).toBe('Looking at your screen...');
   });
 });
