@@ -13,6 +13,7 @@ import { fetchModels, fetchServerInfo, fetchSavings, submitSavings, isTauri } fr
 import { OptInModal } from './components/OptInModal';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { track, hashId } from './lib/analytics';
+import { UpdateNotice } from './components/UpdateNotice';
 import { watchComputer } from './lib/computer';
 import { offerAnalyticsChoice } from './lib/analytics-invitation';
 
@@ -213,6 +214,7 @@ export default function App() {
   return (
     <>
       <UpdateChecker />
+      <UpdateNotice />
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<LivePage />} />
