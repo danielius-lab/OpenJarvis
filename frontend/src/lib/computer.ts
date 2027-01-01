@@ -15,19 +15,20 @@ export const useComputerStore = create<{ state: ComputerState }>(() => ({ state:
 export const computerReady = () => useComputerStore.getState().state === 'ready';
 
 const LOOK_AGAIN_MS = 30_000;
-const SILENT_MS = 1500;
+/** Windows itself takes about two seconds to say that no helper is there. */
+const SILENT_MS = 4000;
 
-/** Whether the user told the browser that this page may not reach the helper. */
-async function isBlocked(): Promise<boolean> {
+/** What the user told the browser about reaching the helper. */
+async function permission(): Promise<PermissionState | null> {
   for (const name of ['loopback-network', 'local-network-access']) {
     try {
       const answer = await navigator.permissions.query({ name: name as PermissionName });
-      return answer.state === 'denied';
+      return answer.state;
     } catch {
       // This browser does not know that name.
     }
   }
-  return false;
+  return null;
 }
 
 /** The browser asked, and nothing came of it: do not make it ask again and again. */
@@ -57,18 +58,24 @@ async function look(): Promise<void> {
     asked = false;
     set(ready ? 'ready' : 'off');
   } catch {
-    set((await isBlocked()) ? 'blocked' : 'missing');
+    const allowed = await permission();
+    // A question that was closed without an answer can be asked again.
+    asked = asked && allowed === 'prompt';
+    set(allowed === 'denied' ? 'blocked' : asked ? 'waiting' : 'missing');
   } finally {
     clearTimeout(slow);
   }
 }
 
+/** Look again, unless that would only repeat the browser's question. */
+export function lookAgain(): void {
+  if (!asked) void findComputer();
+}
+
 /** Keep knowing whether the helper is there; gives a way to stop. */
 export function watchComputer(): () => void {
   void findComputer();
-  const timer = setInterval(() => {
-    if (!asked) void findComputer();
-  }, LOOK_AGAIN_MS);
+  const timer = setInterval(lookAgain, LOOK_AGAIN_MS);
   return () => clearInterval(timer);
 }
 
