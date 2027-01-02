@@ -13,10 +13,12 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List
 
 import httpx
 
+from openjarvis.server import claude_plan
 from openjarvis.server.computer import ComputerRequest, ComputerResult
 from openjarvis.server.sites import address_for, site_called, sites_in
 
@@ -314,6 +316,12 @@ async def _next_step(
         f"Their words: {job.wish[:600]}\nThe task: {job.task[:600]}\n"
         f"Done so far:\n{did}\n\n{shown}"
     )
+    words = await claude_plan.step(_STEP_RULES, asked, datetime.now())
+    if words:
+        try:
+            return _plan(words)
+        except ValueError:
+            logger.warning("Claude gave no step")
     pause = 0.0
     async with httpx.AsyncClient(timeout=15) as client:
         for last_try in (False, True):

@@ -34,4 +34,10 @@ else
     curl -s "$api/v1/models" | grep -q '"groq/' ||
         echo "              But Jarvis does not see the key: stop and reopen the codespace."
 fi
+plan="$(curl -s -m 20 "$api/v1/apps/claude")"
+if [[ "$plan" == *'"signed_in":true'* ]]; then
+    echo "Claude plan:  signed in"
+else
+    echo "Claude plan:  not signed in, so hard questions use the free brain"
+fi
 echo "========================"

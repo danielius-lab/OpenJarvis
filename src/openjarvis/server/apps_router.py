@@ -18,7 +18,9 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from openjarvis.connectors import garmin, live, oauth
+from openjarvis.server import claude_plan
 from openjarvis.server.cloud_router import has_groq_key
+from openjarvis.server.routes import _local_now
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +97,14 @@ def _status(request: Request, origin: str) -> list[Dict[str, Any]]:
 def list_apps(request: Request, origin: str = ""):
     """Which apps can be connected, and which are."""
     return {"apps": _status(request, origin), "groq": has_groq_key()}
+
+
+@apps_router.get("/claude")
+async def claude_status(request: Request):
+    """Whether hard questions can use the user's Claude plan, and how much was used."""
+    return await claude_plan.status(
+        _local_now(getattr(request.app.state, "config", None))
+    )
 
 
 def _connect(app_id: str, body: ConnectApp) -> None:

@@ -44,5 +44,6 @@ if [[ ! -f "$OPENJARVIS_HOME/config.toml" ]]; then
 fi
 # After the config exists, because this adds to it.
 bash .devcontainer/voice.sh
+bash .devcontainer/claude.sh
 git rev-parse HEAD >"$OPENJARVIS_HOME/built-commit"
 echo "==> Setup finished"

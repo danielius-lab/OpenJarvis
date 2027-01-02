@@ -26,6 +26,7 @@ fi
 # --inexact keeps the Rust extension that setup.sh built separately.
 uv sync --inexact --extra server --extra voice-onnx --extra speech
 bash .devcontainer/voice.sh
+bash .devcontainer/claude.sh
 
 echo "==> Building the web page"
 (cd frontend && npm run build)
