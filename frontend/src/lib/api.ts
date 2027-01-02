@@ -467,6 +467,24 @@ export async function transcribeAudio(
   return res.json();
 }
 
+/** Whether these words were said to Jarvis; null when nobody could tell. */
+export async function isMeantForJarvis(
+  text: string,
+  before: Array<{ role: string; content: string }>,
+): Promise<boolean | null> {
+  try {
+    const res = await apiFetch('/v1/speech/for-jarvis', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, before }),
+      signal: AbortSignal.timeout(2500),
+    });
+    return res.ok ? (await res.json()).meant : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface TtsHealth {
   voices?: string[];
   available: boolean;

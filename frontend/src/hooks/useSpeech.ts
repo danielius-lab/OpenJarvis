@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
 import { useAppStore } from '../lib/store';
+import { steadily } from '../lib/steady';
 import { PieceRecorder } from '../lib/pieces';
 import { createPauseDetector, setMicLevel, SPEECH_LEVEL } from '../lib/talk';
 import { isWakeLine } from '../lib/wake-line';
@@ -37,8 +38,7 @@ function watchMicrophone(
   context.createMediaStreamSource(stream).connect(analyser);
   const samples = new Float32Array(analyser.fftSize);
   const check = createPauseDetector(performance.now(), noSpeechMs);
-  // A timer, not animation frames: those stop when the tab is in the background.
-  const timer = setInterval(() => {
+  const stopTimer = steadily(() => {
     analyser.getFloatTimeDomainData(samples);
     const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
     const level = Math.min(1, rms * 8);
@@ -54,7 +54,7 @@ function watchMicrophone(
     }
   }, 50);
   const stop = () => {
-    clearInterval(timer);
+    stopTimer();
     setMicLevel(0);
     if (context.state !== 'closed') void context.close();
   };

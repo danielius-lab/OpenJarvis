@@ -1448,7 +1448,10 @@ def include_all_routes(app) -> None:
     app.include_router(metrics_router)
     app.include_router(websocket_router)
     app.include_router(learning_router)
+    from openjarvis.server.addressed import addressed_router
+
     app.include_router(speech_router)
+    app.include_router(addressed_router)
     app.include_router(feedback_router)
     app.include_router(optimize_router)
 

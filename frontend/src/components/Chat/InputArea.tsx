@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { computerReady, doOnComputer, phaseFor } from '../../lib/computer';
 import { streamChat, streamResearch } from '../../lib/sse';
-import { fetchSavings } from '../../lib/api';
+import { fetchSavings, isMeantForJarvis } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import {
@@ -84,12 +84,13 @@ function useResearchCorpusSync(enabled: boolean): {
   return state;
 }
 
+/** A conversation goes on without his name until nobody talks to him this long. */
+const TALK_MS = 20_000;
 /**
- * After calling him, this long to start talking without his name. Short, or he
- * answers the voices of other people in the room.
+ * Answers in a row to words that nobody could check. Without an end, a
+ * television could keep him talking all day.
  */
-const CALLED_MS = 15_000;
-const CALLED_SILENCE_MS = 8_000;
+const MAX_UNCHECKED = 3;
 const HEARING_FAILED = 'Sorry, my hearing just failed. Please tap me and say that again.';
 /** Do not keep the microphone on forever when nobody needs him. */
 const UNUSED_MS = 10 * 60_000;
@@ -584,42 +585,66 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
   const ttsState = useTtsStore((s) => s.state);
   const setLive = (on: boolean) => useTalkStore.setState({ live: on });
 
-  // When somebody last tapped, clapped or said his name.
+  // When somebody last tapped, clapped or talked to him.
   const calledAtRef = useRef(-Infinity);
-  /** Whether the next words are for him even without his name. */
-  const invitedRef = useRef(false);
+  /**
+   * Until when words are for him even without his name. 'next': from when he
+   * listens again, because his own answer can take a while.
+   */
+  const talkUntilRef = useRef<number | 'next'>(0);
+  const uncheckedRef = useRef(0);
   const call = useCallback(() => {
     calledAtRef.current = performance.now();
-    invitedRef.current = true;
+    talkUntilRef.current = 'next';
+    uncheckedRef.current = 0;
+  }, []);
+
+  /** Somebody else may be talking, so ask before he answers words without his name. */
+  const isForHim = useCallback(async (text: string) => {
+    const { messages: said, selectedModel: model } = useAppStore.getState();
+    const before = said.slice(-4).map(({ role, content }) => ({ role, content }));
+    // Choosing a local model keeps the words private as well.
+    const meant = model.startsWith('groq/') ? await isMeantForJarvis(text, before) : null;
+    uncheckedRef.current = meant === null ? uncheckedRef.current + 1 : 0;
+    return meant ?? uncheckedRef.current <= MAX_UNCHECKED;
   }, []);
 
   const listen = useCallback(async () => {
-    const quietFor = performance.now() - calledAtRef.current;
-    if (quietFor >= UNUSED_MS) {
+    const now = performance.now();
+    if (now - calledAtRef.current >= UNUSED_MS) {
       setLive(false);
       toast('Jarvis stopped listening. Tap to talk again.');
       return;
     }
-    const called = invitedRef.current && quietFor < CALLED_MS;
+    if (talkUntilRef.current === 'next') talkUntilRef.current = now + TALK_MS;
+    const talkLeft = talkUntilRef.current - now;
+    const called = talkLeft > 0;
     useTalkStore.setState({ called });
     const started = await startRecording((verdict) => {
       if (verdict === 'silent') {
-        invitedRef.current = false;
         cancelRecording(); // The loop below goes on waiting for his name.
         return;
       }
       stopRecording()
-        .then((heard) => {
+        .then(async (heard) => {
           const text = heard.trim();
           // Nothing for him: the loop below simply listens again.
           if (!text || !useTalkStore.getState().live) return;
-          if (!called && !isForJarvis(text)) return;
+          const named = isForJarvis(text);
+          if (!named) {
+            const asked = calledAtRef.current;
+            if (!called || !(await isForHim(text))) return;
+            // Muted, stopped or called again in the meantime.
+            if (!useTalkStore.getState().live || talkUntilRef.current === 0) return;
+            if (calledAtRef.current !== asked) return;
+          }
           if (isHush(text)) {
             muteRef.current(true);
             return;
           }
+          const unchecked = uncheckedRef.current;
           call();
-          invitedRef.current = isJustCalled(text) || isWakeLine(text);
+          if (!named) uncheckedRef.current = unchecked;
           void sendRef.current(text);
         })
         .catch(() => {
@@ -627,10 +652,10 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
           setLive(false);
           void useTtsStore.getState().speak(generateId(), HEARING_FAILED);
         });
-    }, called ? CALLED_SILENCE_MS : undefined);
+    }, called ? talkLeft : undefined);
     if (!started) setLive(false);
     else if (!useTalkStore.getState().live) cancelRecording();
-  }, [startRecording, stopRecording, cancelRecording, call]);
+  }, [startRecording, stopRecording, cancelRecording, call, isForHim]);
 
   // The conversation loop: whenever nobody is busy, it is the person's turn.
   // The short delay keeps the end of his voice out of the microphone.
@@ -646,9 +671,9 @@ export function InputArea({ voiceOnly = false }: { voiceOnly?: boolean }) {
     if (answering && speechState === 'recording') cancelRecording();
   }, [streamState.isStreaming, ttsState, speechState, cancelRecording]);
 
-  // Stopping him is no invitation: he waits for his name again.
+  // Stopping him ends the conversation: he waits for his name again.
   const interrupt = useCallback(() => {
-    invitedRef.current = false;
+    talkUntilRef.current = 0;
     useTtsStore.getState().stop();
     if (abortRef.current) stopStreaming();
   }, [stopStreaming]);
