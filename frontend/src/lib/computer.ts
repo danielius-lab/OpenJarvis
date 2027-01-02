@@ -17,7 +17,7 @@ export const useComputerStore = create<{
 }>(() => ({ state: 'missing', version: 0 }));
 
 /** The helper that Settings offers now: VERSION in jarvis-clap.pyw. */
-export const NEWEST_HELPER = 3;
+export const NEWEST_HELPER = 4;
 /** The first helper that sees the screen and clicks. */
 export const SEEING_HELPER = 2;
 

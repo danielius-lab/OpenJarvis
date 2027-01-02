@@ -308,3 +308,11 @@ def test_a_password_is_never_told(clap):
     shown = clap.Control("field", "Code", "1234", box, password=True).shown(1)
     assert shown == {"n": 1, "kind": "field", "name": "Code"}
     assert clap.Control("field", "City", "Rome", box).shown(2)["value"] == "Rome"
+
+
+def test_jarvis_opens_in_chrome_when_it_is_there(clap, monkeypatch):
+    monkeypatch.setattr(clap, "default_browser", lambda: "edge")
+    monkeypatch.setattr(clap, "path_of", lambda program: program)
+    assert clap.jarvis_browser() == "chrome.exe"
+    monkeypatch.setattr(clap, "path_of", lambda program: None)
+    assert clap.jarvis_browser() == "edge"

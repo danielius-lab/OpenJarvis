@@ -22,7 +22,13 @@ FAKE = """#!{python}
 import json, os, sys, time
 here = {here!r}
 if sys.argv[1:] == ["auth", "status"]:
-    print(json.dumps({{"loggedIn": os.path.exists(here + "/signed-in")}}))
+    who = here + "/signed-in"
+    is_in = os.path.exists(who)
+    email = open(who).read() if is_in else None
+    print(json.dumps({{"loggedIn": is_in, "email": email}}))
+    sys.exit()
+if sys.argv[1:] == ["auth", "logout"]:
+    os.remove(here + "/signed-in")
     sys.exit()
 with open(here + "/calls", "a") as f:
     call = {{"args": sys.argv[1:], "env": dict(os.environ), "text": sys.stdin.read()}}
@@ -86,6 +92,7 @@ def claude(monkeypatch, tmp_path):
 
     class Ask:
         folder = tmp_path
+        web = client
 
         def __call__(self, *script, text=HARD, spoken=False, before=()):
             lines = [x if isinstance(x, str) else json.dumps(x) for x in script]
@@ -276,3 +283,23 @@ def test_a_slow_step_goes_to_the_free_brain(claude, monkeypatch):
     assert _step(claude, "sleep 5", _word("x"), DONE) is None
     assert _step(claude, _word("x"), DONE) is None  # Not waited for again.
     assert len(claude.calls) == 1
+
+
+def test_shows_the_account_and_signs_out(claude):
+    (claude.folder / "signed-in").write_text("friend@example.com")
+    assert claude.web.get("/v1/apps/claude").json()["account"] == "friend@example.com"
+    assert claude.web.delete("/v1/apps/claude").json() == {"signed_in": False}
+    status = claude.web.get("/v1/apps/claude").json()
+    assert not status["signed_in"] and status["account"] == ""
+
+
+def test_another_account_has_its_own_week(claude):
+    who = claude.folder / "signed-in"
+    who.write_text("friend@example.com")
+    claude.web.get("/v1/apps/claude")
+    _step(claude, _plan(week=0.9), _word("x"), DONE)
+    assert claude.web.get("/v1/apps/claude").json()["limit"] == "week"
+    who.write_text("me@example.com")
+    status = claude.web.get("/v1/apps/claude").json()
+    assert (status["limit"], status["week_percent"]) == ("", None)
+    assert status["steps_today"] == 1

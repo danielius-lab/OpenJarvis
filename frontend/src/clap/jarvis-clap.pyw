@@ -378,7 +378,7 @@ class JarvisWindow:
 
     @staticmethod
     def _open_page(page):
-        browser = default_browser()
+        browser = jarvis_browser()
         if browser:
             subprocess.Popen([browser, f"--app={page}"])
         else:
@@ -424,11 +424,17 @@ class JarvisWindow:
             return None
 
 
-def default_browser():
-    """Path of the default browser if it can open a window of its own.
+def jarvis_browser():
+    """Path of the browser for the Jarvis window, or None to let Windows choose.
 
-    Jarvis needs the browser in which the user is signed in.
+    Chrome, because the user may be signed in to other people's accounts in
+    Edge. The default browser only on a computer without Chrome.
     """
+    return path_of("chrome.exe") or default_browser()
+
+
+def default_browser():
+    """Path of the default browser if it can open a window of its own."""
     import winreg
 
     choice = registry_text(
@@ -1757,7 +1763,7 @@ def store_apps():
     return {pair[0]: r"shell:AppsFolder" + "\\" + pair[1].strip() for pair in pairs}
 
 
-VERSION = 3  # The Settings page knows the newest one.
+VERSION = 4  # The Settings page knows the newest one.
 CONTROL_PORT = 47615  # The Jarvis page asks here; it knows the same number.
 
 
