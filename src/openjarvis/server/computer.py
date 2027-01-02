@@ -16,6 +16,8 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from openjarvis.server.sites import site_called, sites_in, visit_for
+
 logger = logging.getLogger(__name__)
 
 computer_router = APIRouter(prefix="/v1/computer", tags=["computer"])
@@ -103,7 +105,7 @@ _COMMAND = re.compile(
 
 def is_command(text: str) -> bool:
     """Whether *text* sounds like something to do on the computer."""
-    return bool(_COMMAND.match(text))
+    return bool(_COMMAND.match(text) or visit_for(text))
 
 
 _GOOGLE = {"google", "google browser", "the google", "chrome", "browser"}
@@ -118,6 +120,9 @@ def in_the_right_browser(calls: list, asked: str) -> list:
     "Google" alone is Google Chrome, never the browser that Windows prefers.
     """
     edge = bool(re.search(r"\bedge\b", asked, re.I))
+    wants_app = bool(re.search(r"\bapp\b", asked, re.I))
+    named = [] if wants_app else sites_in(asked)
+    opens_page = any('"open_website"' in call["arguments"] for call in calls)
     fixed = []
     opened_edge = False
     for call in calls:
@@ -126,6 +131,17 @@ def in_the_right_browser(calls: list, asked: str) -> list:
             action, value = values.get("action"), str(values.get("value") or "")
         except (ValueError, AttributeError):
             action, value = None, ""
+        site = site_called(value) if action in ("open_app", "open_website") else None
+        if site and site.name != "Google" and not wants_app:
+            # A website is not an app, and its name is not an address.
+            action, value = "open_website", site.home
+        elif action == "open_app" and not opens_page and len(named) == 1:
+            if site or value.strip().lower() in _GOOGLE | {_CHROME.lower()}:
+                # Only the browser would leave him typing over another page.
+                action, value = "open_website", named[0].home
+        if action in ("open_app", "open_website"):
+            values = {**values, "action": action, "value": value}
+            call = {**call, "arguments": json.dumps(values)}
         home = action == "open_website" and bool(_GOOGLE_HOME.fullmatch(value.strip()))
         if action == "open_app" and "edge" in value.lower():
             opened_edge = True
