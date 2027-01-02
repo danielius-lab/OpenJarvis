@@ -426,7 +426,7 @@ export function ConnectedApps() {
     <Section title="Connected apps">
       <p className="text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
         Connect only what you want. Jarvis can read these apps, not change them. With the online brain on, the emails,
-        events or Garmin numbers needed for an answer are sent to Groq.
+        events or Garmin numbers needed for an answer are sent to Groq, or to Claude once you sign in to it below.
       </p>
       {!status && !error && <div className="text-xs py-3" style={{ color: 'var(--color-text-tertiary)' }}>Checking...</div>}
       {error && !status && (

@@ -1,4 +1,5 @@
 import { Section, SettingRow } from '../components/Settings/parts';
+import { ClaudePlan } from '../components/Settings/ClaudePlan';
 import { ConnectedApps, GroqRow } from '../components/Settings/ConnectedApps';
 import { ClapHelper } from '../components/Settings/ClapHelper';
 import { ComputerControl } from '../components/Settings/ComputerControl';
@@ -515,6 +516,7 @@ export function SettingsPage() {
 
           {!desktop && <ConnectedApps />}
           {!desktop && <Reminders />}
+          {!desktop && <ClaudePlan />}
           {!desktop && <ComputerControl />}
           {!desktop && <ClapHelper />}
 

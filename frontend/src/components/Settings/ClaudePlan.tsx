@@ -1,0 +1,72 @@
+import { useCallback, useEffect, useState } from 'react';
+import { claudeLine, fetchClaude, type ClaudeStatus } from '../../lib/apps-api';
+import { Section, SettingRow } from './parts';
+
+const LOGIN = 'bash .devcontainer/claude.sh login';
+const USAGE = 'https://claude.ai/settings/usage';
+
+const button = 'px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer whitespace-nowrap';
+const plain = { border: '1px solid var(--color-border)', color: 'var(--color-text)' };
+
+/** Sign in to Claude for hard questions, and see how much of the plan is used. */
+export function ClaudePlan() {
+  const [status, setStatus] = useState<ClaudeStatus | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const load = useCallback(async () => {
+    setStatus(null);
+    setFailed(false);
+    await fetchClaude().then(setStatus, () => setFailed(true));
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const check = (
+    <button type="button" className={button} style={plain} onClick={() => void load()}>Check again</button>
+  );
+
+  return (
+    <Section title="Claude for hard questions">
+      {!status ? (
+        <div className="flex items-center justify-between gap-3 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+          {failed ? <>Jarvis did not answer. {check}</> : 'Checking...'}
+        </div>
+      ) : status.signed_in ? (
+        <SettingRow label="You are signed in to Claude" description={claudeLine(status)}>{check}</SettingRow>
+      ) : (
+        <>
+          <p className="text-sm" style={{ color: 'var(--color-text)' }}>
+            Jarvis can use the spare part of your Claude plan for hard questions. At most {status.daily_limit} a day,
+            and he stops when your week is {status.week_limit}% used.
+          </p>
+          <ol className="text-sm list-decimal pl-5 my-3 flex flex-col gap-2" style={{ color: 'var(--color-text-secondary)' }}>
+            <li>
+              Open <a href={USAGE} target="_blank" rel="noreferrer" className="underline" style={{ color: 'var(--color-accent)' }}>your Claude usage page</a>{' '}
+              and check that usage credits are off. Then nothing extra can be charged.
+            </li>
+            <li>
+              On GitHub, in your codespace, click in the Terminal, paste this line and press Enter:
+              <span className="flex flex-wrap items-center gap-2 mt-1">
+                <code className="select-all break-all" style={{ color: 'var(--color-text)' }}>{LOGIN}</code>
+                <button type="button" className={button} style={plain} onClick={() => void navigator.clipboard.writeText(LOGIN).then(() => setCopied(true), () => {})}>
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </span>
+            </li>
+            <li>Open the link it shows, sign in to Claude, and copy the code you get into the Terminal.</li>
+            <li>Come back here and press Check again.</li>
+          </ol>
+          {check}
+          <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
+            {status.installed ? '' : 'Claude Code is not installed yet. The line above installs it first. '}
+            Claude asks you to sign in again now and then. Until you do, Jarvis uses his free brain.
+          </p>
+        </>
+      )}
+      <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
+        A hard question goes to Claude with your conversation and the things Jarvis needs to know to answer it.
+        Type the code only in the Terminal, never here or in a chat.
+      </p>
+    </Section>
+  );
+}
