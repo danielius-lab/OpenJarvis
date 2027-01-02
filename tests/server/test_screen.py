@@ -383,3 +383,29 @@ def test_claude_needs_a_yes_too(talk, monkeypatch):
     monkeypatch.setattr(claude_plan, "step", step)
     assert talk("Click send", [_use()]).endswith(screen.SAY_YES)
     assert _done(talk, "click") == []
+
+
+def test_reads_again_when_the_page_is_still_loading(talk, monkeypatch):
+    monkeypatch.setattr(screen, "_READ_AGAIN", (0, 0))
+    busy = {"ok": False, "text": "Windows did not allow it."}
+    words = talk("Click play", [_use()], read_controls=busy)
+    assert words.endswith("I could not do that. Windows did not allow it.")
+    assert [action for action, _ in talk.did] == ["read_controls"] * 3
+
+
+def test_says_why_clicking_did_not_work(talk):
+    busy = {"ok": False, "text": "Another window lies over it."}
+    steps = [_step(do="click", n=1)] * 9
+    words = talk("Click play", [_use(), *steps], click=busy)
+    assert "The reason was: Another window lies over it." in words
+
+
+def test_two_steps_are_not_written_as_one_search(talk):
+    steps = [
+        _step(do="type", n=4, text="YouTube find MrBeast", enter=True),
+        _step(do="done", say="Here."),
+    ]
+    talk("Click the search box", [_use(), *steps])
+    assert _done(talk, "type_in") == []
+    there = "https://www.youtube.com/results?search_query=MrBeast"
+    assert ("open_website", there) in talk.did

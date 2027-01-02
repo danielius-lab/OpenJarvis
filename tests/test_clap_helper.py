@@ -94,7 +94,7 @@ class Only:
     [
         ("same", [], ["show"]),
         ("same", ["--quiet"], []),
-        ("older", [], ["replace"]),
+        ("older", [], ["replace", "tell"]),
     ],
 )
 def test_second_start(clap, tmp_path, monkeypatch, kept, arguments, did):
@@ -103,6 +103,7 @@ def test_second_start(clap, tmp_path, monkeypatch, kept, arguments, did):
     only = Only()
     monkeypatch.setattr(clap, "HOME", tmp_path)
     monkeypatch.setattr(clap, "OnlyCopy", lambda: only)
+    monkeypatch.setattr(clap, "tell_user", lambda text: only.did.append("tell"))
     monkeypatch.setattr("sys.argv", ["jarvis-clap.pyw", *arguments])
     clap.main()
     assert only.did == did
@@ -247,7 +248,8 @@ def test_finds_the_app_that_is_meant(clap, wanted, found):
 class PretendComputer:
     def __init__(self, control=True):
         self.did = []
-        self.helper = SimpleNamespace(settings=SimpleNamespace(control=control))
+        settings = SimpleNamespace(control=control)
+        self.helper = SimpleNamespace(settings=settings, playing=False)
 
     def do(self, action, value):
         self.did.append((action, value))
@@ -316,3 +318,96 @@ def test_jarvis_opens_in_chrome_when_it_is_there(clap, monkeypatch):
     assert clap.jarvis_browser() == "chrome.exe"
     monkeypatch.setattr(clap, "path_of", lambda program: None)
     assert clap.jarvis_browser() == "edge"
+
+
+def test_an_old_download_starts_the_newer_helper(clap, tmp_path, monkeypatch):
+    kept = tmp_path / "jarvis-clap.pyw"
+    kept.write_text("VERSION = 99  # newer\n")
+    started = []
+    monkeypatch.setattr(clap, "HOME", tmp_path)
+    monkeypatch.setattr(clap.subprocess, "Popen", started.append)
+    monkeypatch.setattr("sys.argv", ["jarvis-clap.pyw", "--quiet"])
+    clap.main()
+    assert started == [[clap.sys.executable, str(kept), "--quiet"]]
+    assert clap.version_in(SCRIPT) == clap.VERSION
+
+
+@pytest.mark.parametrize(("failures", "works"), [(2, True), (9, False)])
+def test_a_busy_browser_is_asked_again(clap, monkeypatch, failures, works):
+    left = [failures]
+
+    class Reader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def controls(self, window, room):
+            left[0] -= 1
+            if left[0] >= 0:
+                raise OSError("Windows said 0x80131505")
+            return ["video"]
+
+    computer = object.__new__(clap.Computer)
+    monkeypatch.setattr(clap, "ScreenReader", Reader)
+    monkeypatch.setattr(clap.time, "sleep", lambda _: None)
+    monkeypatch.setattr(computer, "_menus_of", lambda _: [])
+    monkeypatch.setattr(computer, "_box", lambda _: None)
+    if works:
+        assert computer._controls(1) == [(1, "video")]
+    else:
+        with pytest.raises(clap.CannotDo, match="0x80131505"):
+            computer._controls(1)
+
+
+def test_updates_only_after_a_yes_and_only_to_a_newer_one(clap, tmp_path, monkeypatch):
+    page = "https://my-space-8000.app.github.dev"
+    newer = f'# new\nJARVIS_URL = "{page}"\nVERSION = 99  # newest\n'
+    answers, started = [7, 6], []
+    monkeypatch.setattr(clap, "HOME", tmp_path / "home")
+    monkeypatch.setattr(clap, "tell_user", lambda *_: answers.pop(0))
+    monkeypatch.setattr(clap.subprocess, "Popen", started.append)
+    for bad in (
+        newer.replace("99", str(clap.VERSION)),
+        newer.replace(page, "https://evil.com"),
+        newer + "def broken(",
+    ):
+        assert not clap.take_update(bad, page)["ok"]
+    assert len(answers) == 2  # Nobody was asked about those.
+    assert not clap.take_update(newer, page)["ok"] and not started
+    assert clap.take_update(newer, page)["ok"]
+    (command,) = started
+    assert clap.Path(command[1]).read_text() == newer
+
+
+def test_only_the_jarvis_page_may_update(clap, monkeypatch):
+    page = "https://my-space-8000.app.github.dev"
+    took = []
+    monkeypatch.setattr(
+        clap, "take_update", lambda source, url: took.append(source) or {"ok": True}
+    )
+    server = clap.serve_computer(PretendComputer(), page, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for origin in ("https://evil.com", page):
+            door = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            headers = {"Host": f"127.0.0.1:{server.server_port}", "Origin": origin}
+            door.request(
+                "POST", "/update", json.dumps({"source": "x" * 90000}), headers
+            )
+            door.getresponse().read()
+        assert took == ["x" * 90000]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_an_older_helper_cannot_take_over(clap, tmp_path):
+    only = object.__new__(clap.OnlyCopy)
+    only.NEXT = tmp_path / "next-version.txt"
+    assert not only.newer_comes()  # The old ones do not say who they are.
+    only.NEXT.write_text("1")
+    assert not only.newer_comes()
+    only.NEXT.write_text(str(clap.VERSION))
+    assert only.newer_comes()

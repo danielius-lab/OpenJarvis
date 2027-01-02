@@ -5,7 +5,7 @@ import json
 import pytest
 
 from openjarvis.server.computer import in_the_right_browser, is_command
-from openjarvis.server.sites import address_for, visit_for
+from openjarvis.server.sites import address_for, meant_by_search, visit_for
 
 YOUTUBE = "https://www.youtube.com"
 RESULTS = YOUTUBE + "/results?search_query="
@@ -25,6 +25,23 @@ RESULTS = YOUTUBE + "/results?search_query="
         ("Play lofi on YouTube", RESULTS + "lofi", True),
         ("Open YouTube and play the first video", YOUTUBE, True),
         ("Open Gmail", "https://mail.google.com", False),
+        (
+            "Now go into Google and find YouTube, and in YouTube find Mr. Beast videos",
+            RESULTS + "Mr.+Beast+videos",
+            False,
+        ),
+        (
+            "go into Google and like find YouTube, and in YouTube, right, "
+            "find MrBeast videos and click on one",
+            RESULTS + "MrBeast+videos",
+            True,
+        ),
+        ("Find cats and dogs on YouTube", RESULTS + "cats+and+dogs", False),
+        (
+            "Search for shoes on Google and open the first result",
+            "https://www.google.com/search?q=shoes",
+            True,
+        ),
         (
             "Open Google and search for shoes",
             "https://www.google.com/search?q=shoes",
@@ -48,6 +65,8 @@ def test_understands(text, address, more):
         "I watched a film on Netflix yesterday",
         "Open ChatGPT and ask it why cats purr",
         "Open the Claude app",
+        "Open YouTube and Spotify",
+        "Open YouTube and tell me a joke",
         "Who started Facebook?",
         "How do I open YouTube on my phone?",
         "",
@@ -91,3 +110,15 @@ def test_a_site_is_opened_by_its_address():
     assert _fixed("I want YouTube", ("open_website", "youtube")) == site
     assert _fixed("YouTube in Chrome", ("open_app", "Google Chrome")) == site
     assert _fixed("The Claude app", ("open_app", "Claude")) == [("open_app", "Claude")]
+
+
+def test_two_steps_are_not_one_search():
+    cats = RESULTS + "cats"
+    assert meant_by_search("YouTube find cats") == cats
+    assert meant_by_search("youtube premium price") is None
+    assert address_for("google", "", "YouTube and in YouTube find cats") == cats
+    google = "https://www.google.com/search?q="
+    call = ("open_website", google + "youtube+find+cats")
+    assert _fixed("Find YouTube, cats there", call) == [("open_website", cats)]
+    call = ("open_website", google + "youtube+premium+price")
+    assert _fixed("The YouTube Premium price", call) == [call]

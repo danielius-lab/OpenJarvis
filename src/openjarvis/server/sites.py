@@ -105,6 +105,8 @@ def address_for(place: str, wish: str, search: str = "") -> str | None:
     """
     place = place.strip()
     site = site_called(place)
+    if site is _GOOGLE and meant_by_search(search):
+        return meant_by_search(search)
     if site:
         return site.address(search)
     if not _DOMAIN.fullmatch(place):
@@ -152,7 +154,7 @@ class Visit:
 
 _NAME = r"(?:d?j|ch)[ae]r?v[ie]s"
 _START = re.compile(
-    rf"\W*(?:(?:hey|ok|okay|so|and|now|then|please|just|yes|well|uh|um|{_NAME}|"
+    rf"\W*(?:(?:hey|ok|okay|so|and|now|then|please|just|yes|well|uh|um|like|{_NAME}|"
     r"can you|could you|would you|will you|i want you to|i need you to)\W+)*",
     re.I,
 )
@@ -163,54 +165,96 @@ _END = re.compile(
     r"*\W*$",
     re.I,
 )
-_OPEN = r"(?:open(?:ed)?(?: up| me| to me| for me)?|go to|launch|start|show me|visit)"
+_ANY_SITE = rf"(?:the |my )?(?P<site>{_ANY})(?: website| page| site)?"
+_OPEN = (
+    r"(?:open(?:ed)?(?: up| me| to me| for me)?|go (?:in ?to|on ?to|to|on|in)|"
+    r"launch|start|show me|visit)"
+)
 _FIND = (
     r"(?:search(?: up)?(?: for)?|look(?: up| for)|find(?: me)?|type(?: in)?|"
     r"write(?: in)?|google)"
 )
-# "Open Google and write YouTube" is only a long way to YouTube.
-_BY_GOOGLE = re.compile(
-    rf"{_OPEN} (?:the )?google(?: chrome)?\W+(?:(?:and|then)\W+)*"
-    rf"(?:(?:{_OPEN}|{_FIND})\W+)(?=(?:the )?(?:{_ANY})\b)",
+_PLAY = r"(?:play|watch|put on)(?: me)?"
+# What can only be done on the page, once it is open.
+_DO = (
+    r"(?:play|open|click|press|choose|select|pick|watch|start|put|like|send|read|"
+    r"show|buy|add|scroll|go)"
+)
+# A new step starts at a verb or at "in YouTube", so "cats and dogs" stays whole.
+_STEP = re.compile(
+    rf"(?:\W+(?:and|then|after that|so|now|like|right|there|also|just))*\W+"
+    rf"(?:(?<=[,.;] )|(?<=\band )|(?<=\bthen )|(?<=\bthat )|(?<=\blike )|"
+    rf"(?<=\bjust )|(?<=\balso )|(?<=\bthere ))"
+    rf"(?=(?:{_OPEN}|{_FIND}|{_DO}|(?:in|on) (?:{_ANY}))\b)",
     re.I,
 )
-_A_SITE = rf"(?:the |my )?(?P<site>{_ANY})(?: website| page| site)?"
-_JUST_OPEN = re.compile(rf"{_OPEN} {_A_SITE}", re.I)
-_OPEN_AND_FIND = re.compile(
-    rf"(?:{_OPEN}|on|in) {_A_SITE}\W+(?:(?:and|then)\W+)*{_FIND}\W+(?P<what>.+)", re.I
-)
-_FIND_ON = re.compile(rf"{_FIND}\W+(?P<what>.+?) (?:on|in) {_A_SITE}", re.I)
-_SEARCH_SITE = re.compile(rf"search {_A_SITE} for (?P<what>.+)", re.I)
-_PLAY_ON = re.compile(
-    rf"(?:play|watch|put on)(?: me)? (?P<what>.+?) (?:on|in) {_A_SITE}", re.I
-)
-_AND_MORE = re.compile(
-    r"\W+(?:(?:and|then)\W+)+(?=(?:play|open|click|press|choose|select|pick|watch|"
-    r"start|put|like|send|read|show|buy|add|scroll|go)\b).*$",
+_ONLY_SITE = re.compile(rf"(?:{_OPEN}|{_FIND}|in|on)\W+{_ANY_SITE}", re.I)
+_FIND_THERE = re.compile(
+    rf"(?:(?:in|on) {_ANY_SITE}\W+(?:(?:and|then|like|just)\W+)*)?"
+    rf"{_FIND}\W+(?P<what>.+)",
     re.I,
 )
+_FIND_ON = re.compile(
+    rf"(?:(?P<play>{_PLAY})|{_FIND})\W+(?P<what>.+?) (?:on|in) {_ANY_SITE}", re.I
+)
+_SEARCH_SITE = re.compile(rf"search {_ANY_SITE} for (?P<what>.+)", re.I)
+_ON_THE_PAGE = re.compile(rf"{_DO}\b.*", re.I)
+_ASIDE = re.compile(r"\s*,\s*(?:right|like|okay|ok|you know|yeah)\s*,\s*", re.I)
 _IT = re.compile(r"(?:it|this|that|them|something|stuff|things?)", re.I)
 
 
+def _plain(what: str) -> str:
+    return " ".join(what.strip(" \t.,!?\"'").split())
+
+
 def visit_for(text: str) -> Visit | None:
-    """The page that *text* plainly asks for; None when it needs a model."""
+    """The page that *text* plainly asks for; None when it needs a model.
+
+    "Go to Google, find YouTube and in YouTube find cats" is taken step by step:
+    the last site named is where he goes, and only "cats" is searched for.
+    """
     text = text.replace("\u2019", "'").strip()
-    text = text[_START.match(text).end() :]
-    text = _END.sub("", text)
-    text = _BY_GOOGLE.sub("open ", text, count=1)
-    whole = _AND_MORE.sub("", text)
-    more = whole != text
-    whole = _END.sub("", whole)
-    for pattern in (_JUST_OPEN, _PLAY_ON, _SEARCH_SITE, _OPEN_AND_FIND, _FIND_ON):
-        found = pattern.fullmatch(whole)
-        if not found:
-            continue
-        site = site_called(found["site"])
-        what = found.groupdict().get("what") or ""
-        what = " ".join(what.strip(" \t.,!?\"'").split())
-        if site is None or (site is _GOOGLE and not what):
-            return None  # Google alone is the browser.
-        if what and (_IT.fullmatch(what) or not site.search):
+    text = _END.sub("", text[_START.match(text).end() :])
+    text = _ASIDE.sub(", ", text)
+    by_google = bool(re.search(r"\bgoogle\b", text, re.I))
+    site, search, more = None, "", False
+    for step in _STEP.split(text):
+        step = _END.sub("", step).strip()
+        only = _ONLY_SITE.fullmatch(step)
+        found = (
+            _SEARCH_SITE.fullmatch(step)
+            or _FIND_ON.fullmatch(step)
+            or _FIND_THERE.fullmatch(step)
+        )
+        if only and not search and not more:
+            site = site_called(only["site"])
+        elif found and not search and not more:
+            named, what = found["site"], _plain(found["what"])
+            site = site_called(named) if named else site or (by_google and _GOOGLE)
+            if not site or not site.search or not what or _IT.fullmatch(what):
+                return None
+            search = what
+            more = bool(found.groupdict().get("play"))
+        elif site and _ON_THE_PAGE.fullmatch(step):
+            more = True
+        else:
             return None
-        return Visit(site, what, more or pattern is _PLAY_ON)
-    return None
+    if site is None or (site is _GOOGLE and not search):
+        return None  # Google alone is the browser.
+    return Visit(site, search, more)
+
+
+_WHOLE_WISH = re.compile(
+    rf"(?:(?:in|on|open|go to) )?{_ANY_SITE}\W+(?:(?:and|then)\W+)*"
+    rf"(?:(?:in|on) (?:{_ANY})\W+)?{_FIND}\W+(?P<what>.+)",
+    re.I,
+)
+
+
+def meant_by_search(words: str) -> str | None:
+    """Where "YouTube find cats" leads, when a model takes it for one search."""
+    found = _WHOLE_WISH.fullmatch(_plain(words))
+    site = site_called(found["site"]) if found else None
+    if not site or site is _GOOGLE or not site.search:
+        return None
+    return site.address(_plain(found["what"]))

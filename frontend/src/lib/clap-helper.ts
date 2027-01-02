@@ -1,4 +1,5 @@
 import source from '../clap/jarvis-clap.pyw?raw';
+import { NEWEST_HELPER } from './computer';
 
 /** On no keyboard; the clap helper presses it to say "listen now". */
 export const CLAP_KEY = 'F24';
@@ -18,7 +19,8 @@ export function downloadClapHelper(): void {
   );
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'jarvis-clap.pyw';
+  // The number keeps an older download from being opened by mistake.
+  link.download = `jarvis-clap-${NEWEST_HELPER}.pyw`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
