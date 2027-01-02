@@ -17,7 +17,9 @@ export const useComputerStore = create<{
 }>(() => ({ state: 'missing', version: 0 }));
 
 /** The helper that Settings offers now: VERSION in jarvis-clap.pyw. */
-export const NEWEST_HELPER = 4;
+export const NEWEST_HELPER = 5;
+/** The first helper that can replace itself, after a yes on the computer. */
+export const UPDATING_HELPER = 5;
 /** The first helper that sees the screen and clicks. */
 export const SEEING_HELPER = 2;
 
@@ -77,13 +79,34 @@ async function look(): Promise<void> {
   }
 }
 
+/** Send the running helper a newer one. He asks on the computer before he takes it. */
+export async function updateHelper(source: string): Promise<string | null> {
+  try {
+    const answer = await fetch(`${HELPER_ADDRESS}update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source }),
+    });
+    const { ok, text } = (await answer.json()) as HelperResult;
+    return ok ? null : text;
+  } catch {
+    return 'The clap helper did not answer. Download it below instead.';
+  }
+}
+
 /** Keep knowing whether the helper is there; gives a way to stop. */
 export function watchComputer(): () => void {
   void findComputer();
   const timer = setInterval(() => {
     if (!asked) void findComputer();
   }, LOOK_AGAIN_MS);
-  return () => clearInterval(timer);
+  // Somebody who opened a new helper comes back to see whether it worked.
+  const back = () => void (asked || findComputer());
+  window.addEventListener('focus', back);
+  return () => {
+    clearInterval(timer);
+    window.removeEventListener('focus', back);
+  };
 }
 
 const PHASES: Record<string, string> = {

@@ -20,7 +20,7 @@ import httpx
 
 from openjarvis.server import claude_plan
 from openjarvis.server.computer import ComputerRequest, ComputerResult
-from openjarvis.server.sites import address_for, site_called, sites_in
+from openjarvis.server.sites import address_for, meant_by_search, site_called, sites_in
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +177,7 @@ def needs_yes(action: str, control: Dict[str, Any], enter: bool = False) -> bool
 
 _STEPS = 12
 _MISTAKES = 4
+_READ_AGAIN = (1.0, 2.5)  # Seconds to wait before looking once more.
 KINDS_TO_TYPE = ("field", "document", "dropdown")
 _MAX_SCREEN = 5500  # Characters; the free limit is 8000 tokens a minute.
 _LONGEST_PAUSE = 25.0
@@ -204,7 +205,10 @@ open. Writing in a box replaces what is in it. When a step went wrong or changed
 nothing, think about why, look at the window again, and do something else.
 Only do what they asked for. "enter" is true only to start a search or send a message.
 Say done only when the window shows that it worked. Do not repeat a step that changed
-nothing. To search or write on a website, use a box of the page itself, never the
+nothing. To find something, search only for that thing, never for the whole request: for
+"go to YouTube and find cats", open youtube and search for "cats".
+To play a video or open a result, click the link with its title.
+To search or write on a website, use a box of the page itself, never the
 address line of the browser. Never type a password, a code or a card number: give up
 and say they must."""
 
@@ -401,6 +405,10 @@ def _understood(
             return _Next(ask=("click", place, f'press "{name}"'))
         return _Next(helper_request("click", place), told)
     text, enter = str(step.get("text") or ""), step.get("enter") is True
+    meant = meant_by_search(text)
+    if meant:  # "YouTube find cats" is two steps, not something to write.
+        told = f"open {meant} in a new tab"
+        return _Next(helper_request("open_website", meant), told, opens=True)
     site = site_called(text)
     named = site is not None and site in sites_in(job.wish)
     if named or is_address(name):
@@ -442,13 +450,21 @@ async def use_screen(
     mistakes = 0
     went_wrong = False
     before = ""
-    window = ""
+    window = problem = ""
     while job.steps < _STEPS and mistakes < _MISTAKES:
         job.steps += 1
         asked = helper_request("read_controls", "start" if first else "")
         first = False
         yield asked
         seen = await do(asked)
+        for pause in _READ_AGAIN:
+            # A page that is still loading often does not answer the first time.
+            if seen.ok or seen.stop or _OLD_HELPER in seen.text:
+                break
+            await asyncio.sleep(pause)
+            again = helper_request("read_controls")
+            yield again
+            seen = await do(again)
         if not seen.ok or not seen.screen:
             yield why_not(seen)
             return
@@ -499,19 +515,21 @@ async def use_screen(
                 return
             job.did.append(f"{todo.told}: {result.text}")
             went_wrong = not result.ok
+            problem = result.text if went_wrong else ""
             mistakes += went_wrong
             first = todo.opens  # Then the helper waits for the new page.
         if todo.ask:
             yield ask_first(job, *todo.ask, seen.text)
             return
-    yield _stuck(job, window)
+    yield _stuck(job, window, problem)
 
 
-def _stuck(job: Job, window: str) -> str:
+def _stuck(job: Job, window: str, problem: str = "") -> str:
     """The truth about where he is, so that the user can help."""
+    why = f"The reason was: {problem} " if problem else ""
     return (
         f'I am stuck in "{window[:60]}", and I could not finish this: '
-        f"{job.task[:150]} Tell me the next step, and I will do it."
+        f"{job.task[:150]} {why}Tell me the next step, and I will do it."
     )
 
 

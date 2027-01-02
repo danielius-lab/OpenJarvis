@@ -963,6 +963,8 @@ class ScreenReader:
                 com(found, 4, i, byref(part), types=[c_int, c_void_p])
                 try:
                     control = self._control(part, room)
+                except OSError:
+                    control = None  # One that is gone must not hide the others.
                 finally:
                     release(part)
                 if control:
@@ -1153,6 +1155,8 @@ class Computer:
             getattr(api, name).argtypes = [c_void_p, ctypes.c_wchar_p, c_int]
         for name in ("IsWindow", "IsWindowVisible", "IsIconic", "SetForegroundWindow"):
             getattr(api, name).argtypes = [c_void_p]
+        api.BringWindowToTop.argtypes = [c_void_p]
+        api.AttachThreadInput.argtypes = [c_uint32, c_uint32, c_int]
         api.GetWindowRect.argtypes = [c_void_p, c_void_p]
         api.GetCursorPos.argtypes = [c_void_p]
         api.WindowFromPoint.argtypes, api.WindowFromPoint.restype = [Point], c_void_p
@@ -1212,7 +1216,9 @@ class Computer:
                 return no(str(reason))
             except Exception as error:
                 self.helper.say(f"Could not do {action}: {error!r}", important=True)
-                return no("Windows did not allow it.")
+                where = traceback.extract_tb(error.__traceback__)[-1]
+                reason = f"{action}, line {where.lineno}, {error!r}"
+                return no(f"Windows did not allow it. Tell Claude: {reason[:200]}")
 
     def _use_real_pixels(self):
         """Without this, places are wrong on a screen that makes things bigger."""
@@ -1289,13 +1295,31 @@ class Computer:
     def _bring_forward(self, window):
         if self.api.IsIconic(window):
             self.api.ShowWindowAsync(window, JarvisWindow.RESTORE)
-        if self.api.GetForegroundWindow() != window:
+        for attempt in range(4):
+            if self.api.GetForegroundWindow() == window:
+                return
             # Windows only lets the program with the latest key press do this.
             self._send([(self.WAIT_KEY, 0, 0), (self.WAIT_KEY, 0, 2)])
-            self.api.SetForegroundWindow(window)
-            time.sleep(0.3)
+            if attempt < 2:
+                self.api.SetForegroundWindow(window)
+            else:
+                self._borrow_front(window)
+            time.sleep(0.2 + 0.2 * attempt)
         if self.api.GetForegroundWindow() != window:
             raise CannotDo("Windows did not let me bring that window to the front.")
+
+    def _borrow_front(self, window):
+        """Ask as if this were the program in front, which Windows listens to."""
+        front = self.api.GetForegroundWindow()
+        theirs = self.api.GetWindowThreadProcessId(front, None) if front else 0
+        mine = self.kernel.GetCurrentThreadId()
+        joined = theirs and self.api.AttachThreadInput(mine, theirs, 1)
+        try:
+            self.api.BringWindowToTop(window)
+            self.api.SetForegroundWindow(window)
+        finally:
+            if joined:
+                self.api.AttachThreadInput(mine, theirs, 0)
 
     def _target(self):
         """The window the user means: the front one, or the one behind Jarvis."""
@@ -1434,13 +1458,26 @@ class Computer:
 
     def _controls(self, window):
         """All controls, with the window each is in."""
-        places = [*self._menus_of(window), window]
-        with ScreenReader() as reader:
-            return [
-                (place, control)
-                for place in places
-                for control in reader.controls(place, self._box(place))
-            ]
+        for wait in (1, 2, 0):
+            found = []
+            try:
+                with ScreenReader() as reader:
+                    for place in [*self._menus_of(window), window]:
+                        try:
+                            inside = reader.controls(place, self._box(place))
+                        except OSError:
+                            if place == window:
+                                raise
+                            continue  # A menu or hint that closed just now.
+                        found += [(place, control) for control in inside]
+                return found
+            except OSError as error:
+                # A browser that is busy with a page often does not answer.
+                if not wait:
+                    raise CannotDo(
+                        f"The window did not tell me what is in it. {error}"
+                    ) from error
+                time.sleep(wait)
 
     def look(self, _):
         """A picture of the window the user means, without what is around it."""
@@ -1474,11 +1511,15 @@ class Computer:
         if program in self.UNSAFE:
             raise CannotDo("I do not use command windows, to be safe.")
         self._bring_forward(window)
-        for wait in (0.8, 1.5, 0):
+        # A browser has a dozen buttons of its own before the page is there.
+        enough, before = 45 if program in self.BROWSERS else 12, 0
+        for wait in (0.8, 1.2, 1.5, 0):
             found = self._controls(window)
             # Browsers only start to tell when somebody asks.
-            if len(found) > 12 or not wait:
+            settled = 12 < len(found) == before
+            if len(found) > enough or settled or not wait:
                 break
+            before = len(found)
             time.sleep(wait)
         self.looks += 1
         numbered, shown = {}, []
@@ -1763,13 +1804,47 @@ def store_apps():
     return {pair[0]: r"shell:AppsFolder" + "\\" + pair[1].strip() for pair in pairs}
 
 
-VERSION = 4  # The Settings page knows the newest one.
+VERSION = 5  # The Settings page knows the newest one.
 CONTROL_PORT = 47615  # The Jarvis page asks here; it knows the same number.
+
+
+def version_of(source):
+    """Which version a helper's text says it is; 0 for the first ones."""
+    lines = source.splitlines()
+    found = [line.split()[2] for line in lines if line.startswith("VERSION = ")]
+    return int(found[0]) if found and found[0].isdigit() else 0
+
+
+def take_update(source, url):
+    """Change to the newer helper that the Jarvis page sent, if the user agrees.
+
+    The page may only ever do the named things above. New code could do
+    anything, so that always needs a yes on this computer.
+    """
+    if version_of(source) <= VERSION or f'\nJARVIS_URL = "{url}"' not in source:
+        return {"ok": False, "text": "That is not a newer clap helper."}
+    try:
+        compile(source, "jarvis-clap.pyw", "exec")
+    except (SyntaxError, ValueError):
+        return {"ok": False, "text": "The new clap helper came broken."}
+    question = (
+        f"Jarvis has a new clap helper (version {version_of(source)}).\n\n"
+        "Did you press Update in his Settings, and should I install it?"
+    )
+    if tell_user(question, 0x24 | 0x100) != 6:  # Yes or no, and no is the default.
+        return {"ok": False, "text": "You said no."}
+    HOME.mkdir(exist_ok=True)
+    new = HOME / "jarvis-clap-new.pyw"
+    new.write_text(source, encoding="utf-8", newline="\n")
+    subprocess.Popen([sys.executable, str(new)])  # It ends this one.
+    return {"ok": True, "text": "Updating."}
 
 
 def serve_computer(computer, url, port=CONTROL_PORT):
     """Let the Jarvis page, and no other page, ask for things on this computer."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    updating = threading.Lock()
 
     class Door(BaseHTTPRequestHandler):
         timeout = 10
@@ -1806,6 +1881,8 @@ def serve_computer(computer, url, port=CONTROL_PORT):
         def do_POST(self):
             if not self._allowed():
                 return self._answer(403)
+            if self.path == "/update":
+                return self._update()
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 asked = json.loads(self.rfile.read(size) if 0 < size < 20000 else "")
@@ -1813,6 +1890,20 @@ def serve_computer(computer, url, port=CONTROL_PORT):
             except (ValueError, KeyError, TypeError, AttributeError):
                 return self._answer(400)
             self._answer(200, computer.do(action, value))
+
+        def _update(self):
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                asked = json.loads(self.rfile.read(size) if 0 < size < 900000 else "")
+                source = str(asked["source"])
+            except (ValueError, KeyError, TypeError):
+                return self._answer(400)
+            if computer.helper.playing or not updating.acquire(blocking=False):
+                return self._answer(200, {"ok": False, "text": "Not right now."})
+            try:
+                self._answer(200, take_update(source, url))
+            finally:
+                updating.release()
 
         def log_message(self, *_):
             pass  # There is no console to write to.
@@ -2104,7 +2195,7 @@ def show_window(helper, quiet, only):
     ).pack(fill="x")
     tk.Label(
         root,
-        text="You can close this window: I keep listening.\n"
+        text=f"Version {VERSION}. You can close this window: I keep listening.\n"
         "To see it again, click my blue icon next to the clock.\n"
         "It can hide behind the small arrow there.",
         justify="left",
@@ -2136,8 +2227,11 @@ def show_window(helper, quiet, only):
     def update():
         refresh()
         if only.asked_to_quit():
-            root.destroy()
-            return
+            if only.newer_comes():
+                root.destroy()
+                return
+            helper.say("You opened an older file. I am newer, so I stay.")
+            show()
         if clicked.is_set() or only.asked_to_show():
             clicked.clear()
             show()
@@ -2162,6 +2256,7 @@ def show_window(helper, quiet, only):
 class OnlyCopy:
     """Makes sure one helper listens, and lets a second start talk to it."""
 
+    NEXT = HOME / "next-version.txt"
     FREE = (0, 0x80)  # 0x80: the last one ended without letting go.
 
     def __init__(self):
@@ -2186,6 +2281,8 @@ class OnlyCopy:
 
     def replace(self):
         """End the running helper, which is another version, and take over."""
+        HOME.mkdir(exist_ok=True)
+        self.NEXT.write_text(str(VERSION), encoding="utf-8")
         self.api.SetEvent(self.quit)
         # The first version knows no events, but ends when its window closes.
         user = ctypes.WinDLL("user32")
@@ -2195,18 +2292,71 @@ class OnlyCopy:
         window = user.FindWindowW(None, TITLE)
         if window:
             user.PostMessageW(window, JarvisWindow.CLOSE, None, None)
-        claimed = self.claim(8000)
+        claimed = self.claim(8000) or (self._end(window) and self.claim(3000))
         # Nobody may have heard it; do not obey it ourselves.
         self.api.WaitForSingleObject(self.quit, 0)
+        self.NEXT.unlink(missing_ok=True)
         return claimed
+
+    def newer_comes(self):
+        """Whether the one that wants this place is not an older helper.
+
+        Helpers before version 5 do not say who they are.
+        """
+        try:
+            return int(self.NEXT.read_text(encoding="utf-8")) >= VERSION
+        except (OSError, ValueError):
+            return False
+
+    def _end(self, window):
+        """End a helper that hangs, if the *window* really is one."""
+        user, kernel = ctypes.WinDLL("user32"), self.api
+        number, path = c_uint32(), ctypes.create_unicode_buffer(1024)
+        user.GetWindowThreadProcessId.argtypes = [c_void_p, c_void_p]
+        kernel.OpenProcess.argtypes = [c_uint32, c_int, c_uint32]
+        kernel.OpenProcess.restype = c_void_p
+        kernel.TerminateProcess.argtypes = [c_void_p, c_uint32]
+        kernel.CloseHandle.argtypes = [c_void_p]
+        kernel.QueryFullProcessImageNameW.argtypes = [
+            c_void_p,
+            c_uint32,
+            ctypes.c_wchar_p,
+            c_void_p,
+        ]
+        user.GetWindowThreadProcessId(window, byref(number))
+        process = kernel.OpenProcess(0x1001, 0, number)
+        if not process:
+            return False
+        kernel.QueryFullProcessImageNameW(process, 0, path, byref(c_uint32(1024)))
+        name = program_name(path.value.rpartition("\\")[2])
+        ended = name.startswith("py") and kernel.TerminateProcess(process, 0)
+        kernel.CloseHandle(process)
+        return bool(ended)
 
     def asked_to_quit(self):
         return self.api.WaitForSingleObject(self.quit, 0) == 0
 
 
+def version_in(path):
+    """Which version a helper file is; 0 for the first ones."""
+    try:
+        return version_of(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+
+
+def tell_user(text, buttons=0x40):
+    """A message box in front of everything; gives the button pressed."""
+    return ctypes.WinDLL("user32").MessageBoxW(None, text, TITLE, buttons | 0x50000)
+
+
 def main():
     quiet = "--quiet" in sys.argv
     here, kept = Path(__file__).resolve(), HOME / "jarvis-clap.pyw"
+    if version_in(kept) > version_in(here):
+        # An old download was opened by mistake: start the newer one instead.
+        subprocess.Popen([sys.executable, str(kept), *sys.argv[1:]])
+        return
     same = kept.exists() and kept.read_bytes() == here.read_bytes()
     only = OnlyCopy()
     if not only.claim():
@@ -2215,6 +2365,11 @@ def main():
                 only.ask_to_show()
             return
         if not only.replace():
+            if not quiet:
+                tell_user(
+                    "The old Jarvis clap helper does not close. Restart your "
+                    "computer, then open this file again."
+                )
             return
     HOME.mkdir(exist_ok=True)
     # Keep a copy: the downloaded file may be deleted.

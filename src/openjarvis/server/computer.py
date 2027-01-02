@@ -12,11 +12,12 @@ import logging
 import re
 import uuid
 from typing import Any, Dict, Optional
+from urllib.parse import unquote_plus
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from openjarvis.server.sites import site_called, sites_in, visit_for
+from openjarvis.server.sites import meant_by_search, site_called, sites_in, visit_for
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,9 @@ def is_command(text: str) -> bool:
 
 
 _GOOGLE = {"google", "google browser", "the google", "chrome", "browser"}
+_GOOGLE_SEARCH = re.compile(
+    r"(?:https?://)?(?:www\.)?google\.[a-z.]{2,6}/search\?(?:.*&)?q=([^&]+)", re.I
+)
 _GOOGLE_HOME = re.compile(
     r"(?:https?://)?(?:www\.)?google\.[a-z.]{2,6}/?(?:webhp)?/?", re.I
 )
@@ -139,6 +143,10 @@ def in_the_right_browser(calls: list, asked: str) -> list:
             if site or value.strip().lower() in _GOOGLE | {_CHROME.lower()}:
                 # Only the browser would leave him typing over another page.
                 action, value = "open_website", named[0].home
+        elif action == "open_website":
+            search = _GOOGLE_SEARCH.match(value.strip())
+            meant = meant_by_search(unquote_plus(search[1])) if search else None
+            value = meant or value
         if action in ("open_app", "open_website"):
             values = {**values, "action": action, "value": value}
             call = {**call, "arguments": json.dumps(values)}

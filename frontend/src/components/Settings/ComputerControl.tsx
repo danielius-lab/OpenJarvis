@@ -1,4 +1,6 @@
-import { type ComputerState, findComputer, NEWEST_HELPER, SEEING_HELPER, useComputerStore } from '../../lib/computer';
+import { useState } from 'react';
+import { clapHelper } from '../../lib/clap-helper';
+import { type ComputerState, findComputer, NEWEST_HELPER, SEEING_HELPER, updateHelper, UPDATING_HELPER, useComputerStore } from '../../lib/computer';
 import { Section, SettingRow } from './parts';
 
 const STATES: Record<ComputerState, { label: string; description: string }> = {
@@ -23,7 +25,7 @@ const STATES: Record<ComputerState, { label: string; description: string }> = {
 
 const OLD = {
   label: 'Connected, but there is a newer clap helper',
-  description: 'Download the clap helper below again and open it. Then Jarvis and the websites he opens are always in Google Chrome.',
+  description: 'Download the clap helper below again and open it. Then he clicks better, and always uses Google Chrome.',
 };
 const BLIND = {
   label: 'Connected, but he can\'t see your screen yet',
@@ -35,10 +37,29 @@ export function ComputerControl() {
   const state = useComputerStore((s) => s.state);
   const version = useComputerStore((s) => s.version);
   const shown = state !== 'ready' || version >= NEWEST_HELPER ? STATES[state] : version < SEEING_HELPER ? BLIND : OLD;
-  const { label, description } = shown;
+  const { label } = shown;
+  const [news, setNews] = useState('');
+  const old = state === 'ready' && version < NEWEST_HELPER;
+  const canUpdate = old && version >= UPDATING_HELPER;
+  const description = canUpdate ? 'Press Update, then choose Yes in the small window that opens.' : shown.description;
+  const update = async () => {
+    setNews('Look for a small window that asks you something.');
+    setNews((await updateHelper(clapHelper(window.location.origin))) ?? 'Updating. This takes a few seconds.');
+    setTimeout(() => void findComputer(), 8000);
+  };
   return (
     <Section title="Computer control">
       <SettingRow label={label} description={description}>
+        {canUpdate && (
+          <button
+            type="button"
+            onClick={() => void update()}
+            className="px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer whitespace-nowrap"
+            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+          >
+            Update
+          </button>
+        )}
         {state !== 'ready' && (
           <button
             type="button"
@@ -50,6 +71,14 @@ export function ComputerControl() {
           </button>
         )}
       </SettingRow>
+      {state === 'ready' && (
+        <p className="text-xs mt-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          {old
+            ? `This computer still runs clap helper ${version}. The newest is ${NEWEST_HELPER}, in the file jarvis-clap-${NEWEST_HELPER}.pyw.`
+            : `Clap helper ${version}, the newest one.`}
+        </p>
+      )}
+      {news && old && <p role="status" className="text-sm mt-2" style={{ color: 'var(--color-accent)' }}>{news}</p>}
       <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
         Say things like: "open Spotify", "close Discord", "volume to 30", "next song", "search YouTube for music", "type hello", "take a screenshot", "lock my computer". He does nothing while a game is running.
       </p>
