@@ -8,11 +8,13 @@ const USAGE = 'https://claude.ai/settings/usage';
 const button = 'px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer whitespace-nowrap';
 const plain = { border: '1px solid var(--color-border)', color: 'var(--color-text)' };
 
+const inEdge = () => /\bEdg\//.test(navigator.userAgent);
+
 /** Sign in to Claude for hard questions, and see how much of the plan is used. */
 export function ClaudePlan() {
   const [status, setStatus] = useState<ClaudeStatus | null>(null);
   const [failed, setFailed] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState('');
 
   const load = useCallback(async () => {
     setStatus(null);
@@ -26,6 +28,11 @@ export function ClaudePlan() {
     await signOutOfClaude().then(load, () => setFailed(true));
   };
 
+  const copy = (text: string) => (
+    <button type="button" className={button} style={plain} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(text), () => {})}>
+      {copied === text ? 'Copied' : 'Copy'}
+    </button>
+  );
   const check = (
     <button type="button" className={button} style={plain} onClick={() => void load()}>Check again</button>
   );
@@ -50,6 +57,12 @@ export function ClaudePlan() {
             Jarvis can use the spare part of your Claude plan for hard questions and for clicking on your screen.
             At most {status.daily_limit} questions and {status.daily_steps} clicking steps a day, and he stops when your week is {status.week_limit}% used.
           </p>
+          {inEdge() && (
+            <p className="text-sm mt-3 flex flex-wrap items-center gap-2" style={{ color: 'var(--color-accent)' }}>
+              Jarvis is open in Microsoft Edge now, so links here open in Edge too. To use Google Chrome, copy his address and open it there first.
+              {copy(window.location.origin)}
+            </p>
+          )}
           <ol className="text-sm list-decimal pl-5 my-3 flex flex-col gap-2" style={{ color: 'var(--color-text-secondary)' }}>
             <li>
               Open <a href={USAGE} target="_blank" rel="noreferrer" className="underline" style={{ color: 'var(--color-accent)' }}>your Claude usage page</a>{' '}
@@ -59,13 +72,11 @@ export function ClaudePlan() {
               On GitHub, in your codespace, click in the Terminal, paste this line and press Enter:
               <span className="flex flex-wrap items-center gap-2 mt-1">
                 <code className="select-all break-all" style={{ color: 'var(--color-text)' }}>{LOGIN}</code>
-                <button type="button" className={button} style={plain} onClick={() => void navigator.clipboard.writeText(LOGIN).then(() => setCopied(true), () => {})}>
-                  {copied ? 'Copied' : 'Copy'}
-                </button>
+                {copy(LOGIN)}
               </span>
             </li>
             <li>
-              Copy the link it shows and paste it into Google Chrome. Check that Claude shows your own account there,
+              Copy the link it shows (don't click it) and paste it into Google Chrome. Check that Claude shows your own account there,
               then sign in and copy the code you get into the Terminal.
             </li>
             <li>Come back here and press Check again.</li>

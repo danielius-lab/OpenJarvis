@@ -19,7 +19,11 @@ install() {
 case "${1:-}" in
     login)
         command -v claude >/dev/null || install
-        claude auth login && echo "Done. Go back to Jarvis and press Check again in Settings."
+        echo "Your browser will not open by itself. Copy the link below (do not click it),"
+        echo "paste it into Google Chrome, and check there that it is your own Claude account."
+        # By itself it opens the browser that the codespace is in, which may be
+        # signed in to somebody else's Claude account.
+        BROWSER=/bin/true claude auth login && echo "Done. Go back to Jarvis and press Check again in Settings."
         ;;
     logout) claude auth logout ;;
     *)
