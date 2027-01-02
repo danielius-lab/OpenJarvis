@@ -211,6 +211,14 @@ async def try_app(app_id: str):
     return {"works": True}
 
 
+@apps_router.delete("/claude")
+async def sign_out_of_claude():
+    """Sign out, so that the user can sign in with another Claude account."""
+    if not await claude_plan.sign_out():
+        raise HTTPException(status_code=502, detail="Claude is still signed in.")
+    return {"signed_in": False}
+
+
 @apps_router.delete("/{app_id}")
 def disconnect_app(app_id: str):
     """Forget the sign-in of an app."""

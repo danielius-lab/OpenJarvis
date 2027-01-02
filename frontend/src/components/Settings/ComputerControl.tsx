@@ -23,7 +23,7 @@ const STATES: Record<ComputerState, { label: string; description: string }> = {
 
 const OLD = {
   label: 'Connected, but there is a newer clap helper',
-  description: 'Download the clap helper below again and open it. Then Jarvis opens websites in Google Chrome.',
+  description: 'Download the clap helper below again and open it. Then Jarvis and the websites he opens are always in Google Chrome.',
 };
 const BLIND = {
   label: 'Connected, but he can\'t see your screen yet',

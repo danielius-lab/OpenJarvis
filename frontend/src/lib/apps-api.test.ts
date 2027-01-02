@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { claudeLine, type ClaudeStatus } from './apps-api';
 
 const status: ClaudeStatus = {
-  installed: true, signed_in: true, used_today: 4, daily_limit: 30, steps_today: 12, daily_steps: 120, week_percent: 23, week_limit: 70, limit: '', paused: false,
+  installed: true, signed_in: true, account: 'me@example.com', used_today: 4, daily_limit: 30, steps_today: 12, daily_steps: 120, week_percent: 23, week_limit: 70, limit: '', paused: false,
 };
 
 describe('claudeLine', () => {

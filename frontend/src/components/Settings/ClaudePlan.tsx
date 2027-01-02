@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { claudeLine, fetchClaude, type ClaudeStatus } from '../../lib/apps-api';
+import { claudeLine, fetchClaude, signOutOfClaude, type ClaudeStatus } from '../../lib/apps-api';
 import { Section, SettingRow } from './parts';
 
 const LOGIN = 'bash .devcontainer/claude.sh login';
@@ -20,6 +20,11 @@ export function ClaudePlan() {
     await fetchClaude().then(setStatus, () => setFailed(true));
   }, []);
   useEffect(() => { void load(); }, [load]);
+  const signOut = async () => {
+    setStatus(null);
+    setFailed(false);
+    await signOutOfClaude().then(load, () => setFailed(true));
+  };
 
   const check = (
     <button type="button" className={button} style={plain} onClick={() => void load()}>Check again</button>
@@ -32,7 +37,13 @@ export function ClaudePlan() {
           {failed ? <>Jarvis did not answer. {check}</> : 'Checking...'}
         </div>
       ) : status.signed_in ? (
-        <SettingRow label="You are signed in to Claude" description={claudeLine(status)}>{check}</SettingRow>
+        <>
+          <SettingRow label={status.account ? `Signed in to Claude as ${status.account}` : 'You are signed in to Claude'} description={claudeLine(status)}>{check}</SettingRow>
+          <div className="flex items-center justify-between gap-3 mt-3 text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+            Not your account? Sign out, then sign in with yours.
+            <button type="button" className={button} style={plain} onClick={() => void signOut()}>Sign out of Claude</button>
+          </div>
+        </>
       ) : (
         <>
           <p className="text-sm" style={{ color: 'var(--color-text)' }}>
@@ -53,7 +64,10 @@ export function ClaudePlan() {
                 </button>
               </span>
             </li>
-            <li>Open the link it shows, sign in to Claude, and copy the code you get into the Terminal.</li>
+            <li>
+              Copy the link it shows and paste it into Google Chrome. Check that Claude shows your own account there,
+              then sign in and copy the code you get into the Terminal.
+            </li>
             <li>Come back here and press Check again.</li>
           </ol>
           {check}

@@ -57,6 +57,8 @@ export async function googleSignInUrl(): Promise<string> {
 export interface ClaudeStatus {
   installed: boolean;
   signed_in: boolean;
+  /** The e-mail address of the Claude account, when known. */
+  account: string;
   used_today: number;
   daily_limit: number;
   /** Clicks and other steps on the screen. */
@@ -71,6 +73,11 @@ export interface ClaudeStatus {
 
 export async function fetchClaude(): Promise<ClaudeStatus> {
   return read(await apiFetch('/v1/apps/claude'));
+}
+
+/** Sign Jarvis out of Claude, so that another account can sign in. */
+export async function signOutOfClaude(): Promise<void> {
+  await read(await apiFetch('/v1/apps/claude', { method: 'DELETE' }));
 }
 
 /** What Jarvis does with the Claude plan right now, in plain words. */

@@ -12,6 +12,7 @@ and stops early when the whole plan, however it was used, fills up.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -195,6 +196,18 @@ class Usage:
             self._write({**saved, "day": today, **counts})
             return True
 
+    def belongs_to(self, account: str) -> None:
+        """Forget how full the plan was when another *account* is signed in."""
+        mark = hashlib.sha256(account.encode()).hexdigest()[:16]
+        with self._lock:
+            saved = self._read()
+            if saved.get("account") == mark:
+                return
+            if "account" in saved:
+                for name in ("seven_day", "five_hour", "stopped_until"):
+                    saved.pop(name, None)
+            self._write({**saved, "account": mark})
+
     def heard(self, info: Dict[str, Any]) -> None:
         """Remember what Claude Code says about the whole plan."""
         with self._lock:
@@ -216,6 +229,7 @@ class Usage:
 usage = Usage()
 
 _signed_in: tuple[bool, float] = (False, 0.0)  # The answer, and until when.
+_account = ""  # The e-mail address of the one who is signed in.
 _paused_until = 0.0
 
 
@@ -230,7 +244,7 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
 
 async def signed_in(fresh: bool = False) -> bool:
     """Ask Claude Code whether the user is signed in to it."""
-    global _signed_in, _paused_until
+    global _signed_in, _account, _paused_until
     was, until = _signed_in
     if not fresh and time.monotonic() < until:
         return was
@@ -248,7 +262,11 @@ async def signed_in(fresh: bool = False) -> bool:
                 env=_environment(),
             )
             out, _ = await asyncio.wait_for(process.communicate(), _STATUS_SECONDS)
-            is_in = json.loads(out).get("loggedIn") is True
+            told = json.loads(out)
+            is_in = told.get("loggedIn") is True
+            _account = str(told.get("email") or "") if is_in else ""
+            if _account:
+                usage.belongs_to(_account)
         except (OSError, ValueError, AttributeError, asyncio.TimeoutError) as exc:
             logger.warning("Could not ask Claude Code who is signed in: %s", exc)
         finally:
@@ -261,6 +279,31 @@ async def signed_in(fresh: bool = False) -> bool:
     return is_in
 
 
+async def sign_out() -> bool:
+    """Let Claude Code forget the sign-in, and say whether that worked."""
+    found = program()
+    if not found:
+        return True
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            found,
+            "auth",
+            "logout",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=_environment(),
+        )
+        await asyncio.wait_for(process.wait(), _STATUS_SECONDS)
+    except (OSError, asyncio.TimeoutError) as exc:
+        logger.warning("Could not sign out of Claude: %s", type(exc).__name__)
+    finally:
+        if process:
+            await _stop(process)
+    return not await signed_in(fresh=True)
+
+
 async def ready(now: datetime, kind: str = "used") -> bool:
     """Whether a hard question, or one of the ``steps``, may go to Claude now."""
     if time.monotonic() < _paused_until or not program() or usage.limit(now, kind):
@@ -269,12 +312,14 @@ async def ready(now: datetime, kind: str = "used") -> bool:
 
 
 async def status(now: datetime) -> Dict[str, Any]:
-    """What the Settings page shows. Nothing about the account itself."""
+    """What the Settings page shows."""
     installed = program() is not None
+    is_in = installed and await signed_in(fresh=True)
     week = usage.week()
     return {
         "installed": installed,
-        "signed_in": installed and await signed_in(fresh=True),
+        "signed_in": is_in,
+        "account": _account if is_in else "",
         "used_today": usage.today(now),
         "daily_limit": DAILY_LIMIT,
         "steps_today": usage.today(now, "steps"),
