@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openjarvis.server import cloud_router, computer, routes, screen
+from openjarvis.server import claude_plan, cloud_router, computer, routes, screen
 from tests.server.test_computer import Local, _calls, _chunk, _do
 
 ADDRESS = {"n": 5, "kind": "field", "name": "Address and search bar", "focused": True}
@@ -39,6 +39,7 @@ def talk(monkeypatch, tmp_path):
         return computer.ComputerResult(id=request.id, **known)
 
     monkeypatch.setattr(computer.ComputerRequest, "result", result)
+    monkeypatch.setattr(claude_plan, "program", lambda: None)
     app = FastAPI()
     app.state.engine, app.state.model = Local(), "small"
     app.include_router(routes.router)
@@ -357,3 +358,28 @@ def test_a_message_on_a_website_still_needs_a_yes(talk):
     words = talk("Type hi and press enter", [calls], read_controls=chat)
     assert 'send "hi"' in words
     assert [typed["enter"] for typed in _done(talk, "type_in")] == [False]
+
+
+def test_claude_picks_the_steps_and_the_free_brain_helps_out(talk, monkeypatch):
+    said = ['{"do": "click", "n": 1}', "no idea", None]
+    asked = []
+
+    async def step(system, prompt, now):
+        asked.append((system, prompt))
+        return said.pop(0)
+
+    monkeypatch.setattr(claude_plan, "step", step)
+    steps = [_step(do="scroll", way="down"), _step(do="done", say="It plays.")]
+    assert talk("Click play", [_use(), *steps]) == "On it. It plays."
+    assert [a for a, _ in talk.did if a != "read_controls"] == ["click", "scroll"]
+    assert len(asked) == 3 and len(talk.sent) == 3
+    assert asked[0][0] == screen._STEP_RULES and "Click play" in asked[0][1]
+
+
+def test_claude_needs_a_yes_too(talk, monkeypatch):
+    async def step(*_):
+        return '{"do": "click", "n": 2}'
+
+    monkeypatch.setattr(claude_plan, "step", step)
+    assert talk("Click send", [_use()]).endswith(screen.SAY_YES)
+    assert _done(talk, "click") == []

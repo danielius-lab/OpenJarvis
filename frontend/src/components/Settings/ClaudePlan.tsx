@@ -26,7 +26,7 @@ export function ClaudePlan() {
   );
 
   return (
-    <Section title="Claude for hard questions">
+    <Section title="Claude for hard questions and clicking">
       {!status ? (
         <div className="flex items-center justify-between gap-3 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
           {failed ? <>Jarvis did not answer. {check}</> : 'Checking...'}
@@ -36,8 +36,8 @@ export function ClaudePlan() {
       ) : (
         <>
           <p className="text-sm" style={{ color: 'var(--color-text)' }}>
-            Jarvis can use the spare part of your Claude plan for hard questions. At most {status.daily_limit} a day,
-            and he stops when your week is {status.week_limit}% used.
+            Jarvis can use the spare part of your Claude plan for hard questions and for clicking on your screen.
+            At most {status.daily_limit} questions and {status.daily_steps} clicking steps a day, and he stops when your week is {status.week_limit}% used.
           </p>
           <ol className="text-sm list-decimal pl-5 my-3 flex flex-col gap-2" style={{ color: 'var(--color-text-secondary)' }}>
             <li>
@@ -65,6 +65,7 @@ export function ClaudePlan() {
       )}
       <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
         A hard question goes to Claude with your conversation and the things Jarvis needs to know to answer it.
+        When he clicks, the names of the buttons and the texts in the open window go to Claude, never a picture.
         Type the code only in the Terminal, never here or in a chat.
       </p>
     </Section>

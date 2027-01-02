@@ -1,5 +1,6 @@
 """Hard questions use the user's Claude plan, within limits."""
 
+import asyncio
 import json
 import sys
 import time
@@ -230,3 +231,48 @@ def test_limits_end(tmp_path):
 def test_damaged_count_means_no_claude(tmp_path):
     (tmp_path / "usage.json").write_text("{")
     assert not claude_plan.Usage(tmp_path / "usage.json").take(datetime.now())
+
+
+def _step(ask, *script):
+    """One step on the screen, asked of the pretend Claude Code."""
+    lines = [x if isinstance(x, str) else json.dumps(x) for x in script]
+    (ask.folder / "script").write_text("\n".join(lines) + "\n")
+    return asyncio.run(claude_plan.step("the rules", "the window", datetime.now()))
+
+
+def test_a_step_on_the_screen(claude):
+    assert _step(claude, _plan(), _word('{"do": '), _word('"back"}'), DONE)
+    (call,) = claude.calls
+    assert call["text"] == "the window" and "--system-prompt=the rules" in call["args"]
+    assert "ANTHROPIC_API_KEY" not in call["env"]
+    now = datetime.now()
+    assert claude_plan.usage.today(now, "steps") == 1
+    assert claude_plan.usage.today(now) == 0
+
+
+def test_steps_have_their_own_daily_limit(claude, monkeypatch):
+    monkeypatch.setattr(claude_plan, "DAILY_STEPS", 2)
+    answers = [_step(claude, _word("x"), DONE) for _ in range(3)]
+    assert answers == ["x", "x", None]
+    assert not claude_plan.usage.limit(datetime.now())
+
+
+def test_a_new_day_starts_both_counts_again(tmp_path):
+    usage = claude_plan.Usage(tmp_path / "usage.json")
+    usage.take(NOW)
+    usage.take(NOW, "steps")
+    later = NOW + timedelta(days=1)
+    usage.take(later)
+    assert (usage.today(later), usage.today(later, "steps")) == (1, 0)
+
+
+def test_no_steps_when_the_week_is_full(claude):
+    assert _step(claude, _plan(week=0.71), _word("x"), DONE) == "x"
+    assert _step(claude, _word("x"), DONE) is None
+
+
+def test_a_slow_step_goes_to_the_free_brain(claude, monkeypatch):
+    monkeypatch.setattr(claude_plan, "_STEP_SECONDS", 0.3)
+    assert _step(claude, "sleep 5", _word("x"), DONE) is None
+    assert _step(claude, _word("x"), DONE) is None  # Not waited for again.
+    assert len(claude.calls) == 1

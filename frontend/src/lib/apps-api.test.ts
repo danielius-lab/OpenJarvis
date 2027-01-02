@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { claudeLine, type ClaudeStatus } from './apps-api';
 
 const status: ClaudeStatus = {
-  installed: true, signed_in: true, used_today: 4, daily_limit: 30, week_percent: 23, week_limit: 70, limit: '', paused: false,
+  installed: true, signed_in: true, used_today: 4, daily_limit: 30, steps_today: 12, daily_steps: 120, week_percent: 23, week_limit: 70, limit: '', paused: false,
 };
 
 describe('claudeLine', () => {
   it('shows what was used', () => {
-    expect(claudeLine(status)).toBe('4 of 30 questions today. Your week is 23% used.');
+    expect(claudeLine(status)).toBe('4 of 30 questions and 12 of 120 clicking steps today. Your week is 23% used.');
   });
   it('says when the week is not known', () => {
     expect(claudeLine({ ...status, week_percent: null })).toContain('not said yet');

@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 
 MODEL = "claude-sonnet-5-6"
 DAILY_LIMIT = 30
+# One step is one click or the like, and a job on the screen is about six of them.
+# Estimated at about 0.005% of a Pro week each: all of these is about 5% of it.
+DAILY_STEPS = 120
 # How full the plan may be, by anyone's use, before Jarvis leaves the rest alone.
 WEEK_LIMIT = 0.70
 SESSION_LIMIT = 0.80  # The five-hour window.
@@ -37,6 +40,7 @@ SESSION_LIMIT = 0.80  # The five-hour window.
 START_SECONDS = 12.0
 SPOKEN_START_SECONDS = 6.0  # Silence feels much longer in a conversation.
 _TOTAL_SECONDS = 90.0
+_STEP_SECONDS = 15.0  # For one step on the screen.
 _STATUS_SECONDS = 10.0
 # After a failure the free brain is used for a while, so that not every hard
 # question has to wait for the same problem again.
@@ -137,7 +141,8 @@ class Usage:
             return {}
         except (OSError, ValueError):
             # Better no Claude today than a limit that was forgotten.
-            return {"day": datetime.now().date().isoformat(), "used": DAILY_LIMIT}
+            today = datetime.now().date().isoformat()
+            return {"day": today, "used": DAILY_LIMIT, "steps": DAILY_STEPS}
 
     def _write(self, content: Dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,8 +151,8 @@ class Usage:
         part.replace(self.path)
 
     @staticmethod
-    def _used(saved: Dict[str, Any], today: str) -> int:
-        return int(saved.get("used", 0)) if saved.get("day") == today else 0
+    def _used(saved: Dict[str, Any], today: str, kind: str = "used") -> int:
+        return int(saved.get(kind, 0)) if saved.get("day") == today else 0
 
     @staticmethod
     def _window(saved: Dict[str, Any], name: str) -> float | None:
@@ -157,34 +162,37 @@ class Usage:
             return None
         return float(window.get("full", 0))
 
-    def today(self, now: datetime) -> int:
-        return self._used(self._read(), now.date().isoformat())
+    def today(self, now: datetime, kind: str = "used") -> int:
+        """How many questions (``used``) or ``steps`` there were today."""
+        return self._used(self._read(), now.date().isoformat(), kind)
 
     def week(self) -> float | None:
         return self._window(self._read(), "seven_day")
 
-    def _limit(self, saved: Dict[str, Any], today: str) -> str:
+    def _limit(self, saved: Dict[str, Any], today: str, kind: str = "used") -> str:
         if saved.get("stopped_until", 0) > time.time():
             return "plan"
         if (self._window(saved, "seven_day") or 0) >= WEEK_LIMIT:
             return "week"
         if (self._window(saved, "five_hour") or 0) >= SESSION_LIMIT:
             return "session"
-        return "day" if self._used(saved, today) >= DAILY_LIMIT else ""
+        most = DAILY_STEPS if kind == "steps" else DAILY_LIMIT
+        return "day" if self._used(saved, today, kind) >= most else ""
 
-    def limit(self, now: datetime) -> str:
+    def limit(self, now: datetime, kind: str = "used") -> str:
         """Which limit is reached: ``day``, ``week``, ``session``, ``plan`` or none."""
-        return self._limit(self._read(), now.date().isoformat())
+        return self._limit(self._read(), now.date().isoformat(), kind)
 
-    def take(self, now: datetime) -> bool:
-        """Count one question, if there is still room for it."""
+    def take(self, now: datetime, kind: str = "used") -> bool:
+        """Count one question or step, if there is still room for it."""
         today = now.date().isoformat()
         with self._lock:
             saved = self._read()
-            if self._limit(saved, today):
+            if self._limit(saved, today, kind):
                 return False
-            used = self._used(saved, today) + 1
-            self._write({**saved, "day": today, "used": used})
+            counts = {k: self._used(saved, today, k) for k in ("used", "steps")}
+            counts[kind] += 1
+            self._write({**saved, "day": today, **counts})
             return True
 
     def heard(self, info: Dict[str, Any]) -> None:
@@ -253,9 +261,9 @@ async def signed_in(fresh: bool = False) -> bool:
     return is_in
 
 
-async def ready(now: datetime) -> bool:
-    """Whether a hard question may go to Claude now."""
-    if time.monotonic() < _paused_until or not program() or usage.limit(now):
+async def ready(now: datetime, kind: str = "used") -> bool:
+    """Whether a hard question, or one of the ``steps``, may go to Claude now."""
+    if time.monotonic() < _paused_until or not program() or usage.limit(now, kind):
         return False
     return await signed_in()
 
@@ -269,6 +277,8 @@ async def status(now: datetime) -> Dict[str, Any]:
         "signed_in": installed and await signed_in(fresh=True),
         "used_today": usage.today(now),
         "daily_limit": DAILY_LIMIT,
+        "steps_today": usage.today(now, "steps"),
+        "daily_steps": DAILY_STEPS,
         "week_percent": None if week is None else round(week * 100),
         "week_limit": round(WEEK_LIMIT * 100),
         "limit": usage.limit(now),
@@ -323,6 +333,55 @@ async def _text(process: asyncio.subprocess.Process) -> AsyncIterator[str]:
     raise RuntimeError("Claude Code stopped before the answer was finished")
 
 
+async def _start(found: str, system: str, prompt: str) -> asyncio.subprocess.Process:
+    """Start Claude Code with one thing to answer, in an empty folder."""
+    folder = get_config_dir() / "claude-empty"  # So that there is nothing to read.
+    folder.mkdir(parents=True, exist_ok=True)
+    process = await asyncio.create_subprocess_exec(
+        found,
+        *_arguments(system),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=_environment(),
+        cwd=folder,
+        limit=4 * 1024 * 1024,  # A whole answer comes as one line too.
+    )
+    process.stdin.write(prompt.encode())
+    process.stdin.close()
+    return process
+
+
+def _failed(exc: Exception) -> None:
+    """Leave the next answers to the free brain for a while."""
+    global _paused_until, _signed_in
+    # The text of a timeout is empty, so name the kind too.
+    logger.warning("Claude did not answer (%s: %s)", type(exc).__name__, exc)
+    _paused_until = time.monotonic() + _PAUSE_SECONDS
+    _signed_in = (False, 0.0)  # Look again: the sign-in may have ended.
+
+
+async def step(system: str, prompt: str, now: datetime) -> str | None:
+    """What to do next on the screen, or None when the free brain has to say it."""
+    found = program()
+    if not found or not await ready(now, "steps") or not usage.take(now, "steps"):
+        return None
+    process = None
+    try:
+        process = await _start(found, system, prompt)
+
+        async def answer() -> str:
+            return "".join([word async for word in _text(process)])
+
+        return await asyncio.wait_for(answer(), _STEP_SECONDS)
+    except Exception as exc:
+        _failed(exc)
+        return None
+    finally:
+        if process:
+            await _stop(process)
+
+
 async def stream(
     messages: Sequence[Message], now: datetime, start_seconds: float = START_SECONDS
 ) -> AsyncIterator[str]:
@@ -331,28 +390,14 @@ async def stream(
     Raises before the first word when he cannot, so that the free brain can
     answer instead, and :class:`HandOver` when he asks for that himself.
     """
-    global _paused_until, _signed_in
     found = program()
     if not found or not usage.take(now):
         raise RuntimeError("Claude is not available")
     system, prompt = _conversation(messages)
-    folder = get_config_dir() / "claude-empty"  # So that there is nothing to read.
     process, said, held = None, False, ""
     begun = time.monotonic()
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        process = await asyncio.create_subprocess_exec(
-            found,
-            *_arguments(system),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=_environment(),
-            cwd=folder,
-            limit=4 * 1024 * 1024,  # A whole answer comes as one line too.
-        )
-        process.stdin.write(prompt.encode())
-        process.stdin.close()
+        process = await _start(found, system, prompt)
         words = _text(process)
         while True:
             left = (_TOTAL_SECONDS if said else start_seconds) + begun
@@ -378,10 +423,7 @@ async def stream(
     except HandOver:
         raise
     except Exception as exc:
-        # The text of a timeout is empty, so name the kind too.
-        logger.warning("Claude did not answer (%s: %s)", type(exc).__name__, exc)
-        _paused_until = time.monotonic() + _PAUSE_SECONDS
-        _signed_in = (False, 0.0)  # Look again: the sign-in may have ended.
+        _failed(exc)
         if not said:
             raise
         yield CUT_OFF
